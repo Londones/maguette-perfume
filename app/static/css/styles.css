@@ -97,7 +97,8 @@ button, input, select, textarea {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 0;
+  padding-top: 14px;
+  padding-bottom: 14px;
 }
 
 .brand-lockup {
@@ -329,8 +330,20 @@ button, input, select, textarea {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  margin: 0 -16px;
+  padding: 2px 16px 6px;
   scrollbar-width: none;
+}
+
+@media (min-width: 768px) {
+  .chips-scroll {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    margin: 0;
+    padding: 2px 0 4px;
+  }
 }
 
 .chips-scroll::-webkit-scrollbar {
@@ -961,7 +974,8 @@ button, input, select, textarea {
 }
 
 .footer-note {
-  padding: 24px 0 36px;
+  padding-top: 24px;
+  padding-bottom: 36px;
   text-align: center;
   font-size: 0.85rem;
   color: var(--ink-muted);
