@@ -8,7 +8,12 @@
       <span class="brand-title">Chez Maguette</span>
       <span class="brand-sub">Parfums disponibles</span>
     </a>
-    <a href="/" class="btn btn-secondary btn-sm">Retour à la boutique</a>
+    <div class="header-actions">
+      {% if is_admin %}
+      <a href="/admin" class="btn btn-secondary btn-sm">Gestion</a>
+      {% endif %}
+      <a href="/" class="btn btn-secondary btn-sm">Boutique</a>
+    </div>
   </div>
 </header>
 
@@ -56,7 +61,7 @@
     <div class="stack-list" style="margin-top:6px;">
       {% if buyer_whatsapp_url %}
       <a href="{{ buyer_whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-primary btn-block">
-        Envoyer ma réservation sur WhatsApp à Maguette
+        Envoyer sur WhatsApp
       </a>
       {% endif %}
       <a href="/" class="btn btn-secondary btn-block">Revenir au catalogue</a>

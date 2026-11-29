@@ -22,7 +22,7 @@ from app.database import (
     write_tx,
 )
 from app.migrations import run_migrations
-from app.notifications import normalize_whatsapp_phone
+from app.notifications import build_mom_whatsapp_url, normalize_whatsapp_phone
 
 # Unicode emoji block detector
 EMOJI_RE = re.compile(
@@ -481,3 +481,29 @@ def test_web_push_vapid_signing_and_test_endpoint(
     assert "Authorization" in captured["headers"]
     assert captured["headers"]["Authorization"].startswith("vapid ")
     assert captured["data_len"] > 0
+
+
+def test_shop_admin_button_and_whatsapp_copy(client: TestClient) -> None:
+    import urllib.parse
+
+    # Logged out: no /admin link in shop header
+    anon_home = client.get("/")
+    assert anon_home.status_code == 200
+    assert 'href="/admin"' not in anon_home.text
+
+    # Logged in: Gestion link visible in shop header
+    _login_admin(client)
+    admin_home = client.get("/")
+    assert admin_home.status_code == 200
+    assert 'href="/admin"' in admin_home.text
+    assert "Gestion" in admin_home.text
+
+    # Mom -> Buyer WhatsApp URL omits CMD code and uses natural pickup copy
+    wa_url = build_mom_whatsapp_url(
+        {"order_code": "CMD-0042", "customer_name": "Awa", "customer_phone": "06 12 34 56 78"},
+        [{"quantity": 1, "perfume_name": "Bleu de Chanel"}],
+    )
+    assert wa_url is not None
+    decoded = urllib.parse.unquote(wa_url)
+    assert "CMD-" not in decoded
+    assert "Comment voulez-vous qu'on s'organise pour récupérer votre commande ?" in decoded

@@ -72,8 +72,8 @@ def build_mom_whatsapp_url(order: dict[str, Any], items: list[dict[str, Any]]) -
     summary = format_items_summary(items)
     text = (
         f"Bonjour {order['customer_name']}, c'est Maguette. "
-        f"J'ai bien reçu votre réservation {order['order_code']} ({summary}). "
-        "Quand souhaitez-vous qu'on s'organise pour le tarif et la remise ?"
+        f"J'ai bien reçu votre réservation ({summary}). "
+        "Comment voulez-vous qu'on s'organise pour récupérer votre commande ?"
     )
     return f"https://wa.me/{buyer_num}?text={urllib.parse.quote(text)}"
 

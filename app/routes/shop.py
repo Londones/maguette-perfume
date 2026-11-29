@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app.auth import verify_order_token
+from app.auth import get_authenticated_admin, verify_order_token
 from app.config import get_settings
 from app.database import (
     StockError,
@@ -77,6 +77,7 @@ def storefront_home(request: Request) -> HTMLResponse:
             "perfumes": perfumes,
             "brands": brands,
             "reservation_hours": settings.reservation_hours,
+            "is_admin": bool(get_authenticated_admin(request)),
         },
     )
 
@@ -132,6 +133,7 @@ def order_confirmation_page(request: Request, order_code: str) -> HTMLResponse:
             "items": items,
             "buyer_whatsapp_url": buyer_whatsapp_url,
             "reservation_hours": settings.reservation_hours,
+            "is_admin": bool(get_authenticated_admin(request)),
         },
     )
 
