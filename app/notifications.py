@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import smtplib
 import urllib.parse
@@ -13,6 +14,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from py_vapid import Vapid
 from pywebpush import WebPushException, webpush
 
 from app.auth import make_order_token
@@ -115,17 +117,28 @@ def ensure_vapid_keys() -> tuple[str, str]:
     return private_pem, public_b64
 
 
-def send_web_push_to_all(title: str, body: str, url: str) -> tuple[int, int]:
-    """Send Web Push notification to all subscribed admin devices. Returns (sent, failed)."""
+def _build_vapid(private_key_str: str) -> Vapid:
+    """Deserialize PEM, file path, or raw base64url VAPID private key."""
+    if "BEGIN" in private_key_str:
+        return Vapid.from_pem(private_key_str.encode("utf-8"))
+    if os.path.isfile(private_key_str):
+        return Vapid.from_file(private_key_str)
+    return Vapid.from_string(private_key_str)
+
+
+def send_web_push_to_all(title: str, body: str, url: str) -> tuple[int, int, list[str]]:
+    """Send Web Push notification to all subscribed admin devices. Returns (sent, failed, errors)."""
     subs = list_push_subscriptions()
     if not subs:
-        return 0, 0
+        return 0, 0, []
 
     settings = get_settings()
     private_key, _ = ensure_vapid_keys()
+    vapid = _build_vapid(private_key)
     payload = json.dumps({"title": title, "body": body, "url": url})
     sent = 0
     failed = 0
+    errors: list[str] = []
 
     for sub in subs:
         sub_info = {
@@ -136,7 +149,7 @@ def send_web_push_to_all(title: str, body: str, url: str) -> tuple[int, int]:
             webpush(
                 subscription_info=sub_info,
                 data=payload,
-                vapid_private_key=private_key,
+                vapid_private_key=vapid,
                 vapid_claims={"sub": settings.vapid_subject},
                 ttl=86400,
             )
@@ -146,11 +159,14 @@ def send_web_push_to_all(title: str, body: str, url: str) -> tuple[int, int]:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status in (404, 410):
                 delete_push_subscription(sub["endpoint"])
-            logger.warning("WebPush echoue (%s) : %s", status, exc)
+            err_msg = f"HTTP {status or 'erreur'}: {exc}"
+            errors.append(err_msg)
+            logger.error("WebPush echoue (%s) : %s", status, exc)
         except Exception as exc:
             failed += 1
-            logger.warning("WebPush erreur inattendue : %s", exc)
-    return sent, failed
+            errors.append(str(exc))
+            logger.error("WebPush erreur inattendue : %s", exc, exc_info=True)
+    return sent, failed, errors
 
 
 def send_ntfy(order: dict[str, Any], items: list[dict[str, Any]], confirm_url: str) -> None:

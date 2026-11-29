@@ -429,3 +429,55 @@ def test_dashboard_charts_and_zero_emojis(client: TestClient) -> None:
         if p.is_file() and p.suffix in {".py", ".html", ".css", ".js"}:
             txt = p.read_text(encoding="utf-8", errors="ignore")
             assert not EMOJI_RE.search(txt), f"Emoji found in {p}"
+
+
+def test_web_push_vapid_signing_and_test_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    _login_admin(client)
+
+    # Generate real P-256 browser subscription keys + 16-byte auth secret
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub_bytes = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.X962,
+        format=serialization.PublicFormat.UncompressedPoint,
+    )
+    p256dh = base64.urlsafe_b64encode(pub_bytes).rstrip(b"=").decode("ascii")
+    auth = base64.urlsafe_b64encode(os.urandom(16)).rstrip(b"=").decode("ascii")
+
+    sub = client.post(
+        "/admin/push/subscribe",
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/fake-token-123",
+            "keys": {"p256dh": p256dh, "auth": auth},
+        },
+    )
+    assert sub.status_code == 200
+    assert sub.json()["count"] == 1
+
+    captured = {}
+
+    class DummyResp:
+        status_code = 201
+        text = ""
+
+    def fake_post(url, data=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["data_len"] = len(data or b"")
+        return DummyResp()
+
+    monkeypatch.setattr("pywebpush.requests.post", fake_post)
+
+    res = client.post("/admin/push/test")
+    assert res.status_code == 200
+    body = res.json()
+    assert body == {"sent": 1, "failed": 0, "count": 1, "errors": []}
+    assert captured["url"] == "https://fcm.googleapis.com/fcm/send/fake-token-123"
+    assert "Authorization" in captured["headers"]
+    assert captured["headers"]["Authorization"].startswith("vapid ")
+    assert captured["data_len"] > 0

@@ -708,9 +708,16 @@ def admin_push_unsubscribe(request: Request, payload: PushUnsubscribePayload) ->
 @router.post("/push/test")
 def admin_push_test(request: Request) -> JSONResponse:
     _require_admin_api(request)
-    sent, failed = send_web_push_to_all(
+    sent, failed, errors = send_web_push_to_all(
         title="Test Chez Maguette",
         body="Les alertes de nouvelles commandes fonctionnent sur cet appareil.",
         url="/admin",
     )
-    return JSONResponse({"sent": sent, "failed": failed})
+    return JSONResponse(
+        {
+            "sent": sent,
+            "failed": failed,
+            "count": count_push_subscriptions(),
+            "errors": errors,
+        }
+    )

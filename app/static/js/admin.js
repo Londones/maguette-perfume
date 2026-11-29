@@ -154,6 +154,11 @@
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
+        await fetch("/admin/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        }).catch(() => {});
         enablePushBtn.textContent = "Alertes activées sur cet appareil";
         enablePushBtn.classList.remove("btn-primary");
         enablePushBtn.classList.add("btn-soft");
@@ -175,24 +180,63 @@
       const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       await navigator.serviceWorker.ready;
       const vapidKey = pushCard?.dataset.vapidKey;
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidKey),
-      });
-      const resp = await fetch("/admin/push/subscribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(sub.toJSON()),
-      });
-      if (resp.ok) {
-        enablePushBtn.textContent = "Alertes activées sur cet appareil";
-        enablePushBtn.classList.remove("btn-primary");
-        enablePushBtn.classList.add("btn-soft");
-        if (pushStatusText) {
-          pushStatusText.textContent = "Cet appareil recevra désormais les alertes de nouvelles commandes.";
+      let sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const resp = await fetch("/admin/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        });
+        if (!resp.ok) {
+          throw new Error("Subscribe HTTP error");
+        }
+      } else {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        });
+        const resp = await fetch("/admin/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        });
+        if (!resp.ok) {
+          throw new Error("Subscribe HTTP error");
         }
       }
+      enablePushBtn.textContent = "Alertes activées sur cet appareil";
+      enablePushBtn.classList.remove("btn-primary");
+      enablePushBtn.classList.add("btn-soft");
+      if (pushStatusText) {
+        pushStatusText.textContent = "Cet appareil recevra désormais les alertes de nouvelles commandes.";
+      }
     } catch (err) {
+      // If an old subscription had a mismatched VAPID key, unsubscribe and retry once
+      try {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        const oldSub = reg ? await reg.pushManager.getSubscription() : null;
+        if (oldSub) {
+          await oldSub.unsubscribe();
+          const vapidKey = pushCard?.dataset.vapidKey;
+          const freshSub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(vapidKey),
+          });
+          const resp = await fetch("/admin/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(freshSub.toJSON()),
+          });
+          if (resp.ok) {
+            enablePushBtn.textContent = "Alertes activées sur cet appareil";
+            enablePushBtn.classList.remove("btn-primary");
+            enablePushBtn.classList.add("btn-soft");
+            return;
+          }
+        }
+      } catch {
+        // Fall through to alert
+      }
       alert("Impossible d'activer les notifications sur cet appareil.");
     } finally {
       enablePushBtn.disabled = false;
@@ -206,8 +250,11 @@
       const data = await resp.json();
       if (data.sent > 0) {
         alert(`Notification de test envoyée à ${data.sent} appareil(s).`);
+      } else if (data.count === 0) {
+        alert("Aucun appareil abonné. Cliquez d'abord sur Activer les alertes.");
       } else {
-        alert("Aucun appareil abonné ou envoi impossible. Cliquez d'abord sur Activer les alertes.");
+        const detail = Array.isArray(data.errors) && data.errors.length ? `\nDétail : ${data.errors[0]}` : "";
+        alert(`L'envoi de la notification a échoué.${detail}`);
       }
     } catch {
       alert("Erreur lors de l'envoi du test.");
