@@ -490,9 +490,12 @@ button, input, select, textarea {
 
 .perfume-media {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: #FFFFFF;
   aspect-ratio: 1 / 1;
-  padding: 12px;
+  padding: 14px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   overflow: hidden;

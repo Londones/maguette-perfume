@@ -99,6 +99,14 @@
     return cart.reduce((acc, item) => acc + item.quantity, 0);
   }
 
+  function resolveImageUrl(rawUrl) {
+    const u = rawUrl || "/static/images/icon-512.png";
+    if (u.startsWith("/static/images/perfumes/") && !u.includes("?")) {
+      return `${u}?v=2`;
+    }
+    return u;
+  }
+
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -165,7 +173,7 @@
         const oosClass = p.available_quantity <= 0 ? "is-oos" : "";
         const animClass = animate ? "animate-in" : "";
         const delayStyle = animate ? `style="animation-delay:${Math.min(idx * 25, 220)}ms"` : "";
-        const imgUrl = escapeHtml(p.image_url || "/static/images/icon-512.png");
+        const imgUrl = escapeHtml(resolveImageUrl(p.image_url));
 
         let btnHtml = "";
         if (p.available_quantity <= 0) {
@@ -216,7 +224,7 @@
       .map((item) => {
         const p = getPerfumeById(item.perfume_id);
         if (!p) return "";
-        const imgUrl = escapeHtml(p.image_url || "/static/images/icon-512.png");
+        const imgUrl = escapeHtml(resolveImageUrl(p.image_url));
         return `
           <div class="cart-item">
             <img src="${imgUrl}" alt="${escapeHtml(p.name)}">
@@ -288,7 +296,7 @@
     const p = getPerfumeById(perfumeId);
     if (!p) return;
     modalBrand.textContent = p.brand;
-    modalImg.src = p.image_url || "/static/images/icon-512.png";
+    modalImg.src = resolveImageUrl(p.image_url);
     modalImg.alt = `${p.name} — ${p.brand}`;
     modalTitle.textContent = p.name;
     modalMeta.textContent = `${p.concentration} · ${p.volume_ml} ml`;

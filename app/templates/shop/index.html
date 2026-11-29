@@ -69,7 +69,8 @@
     {% for p in perfumes %}
     <article class="perfume-card {% if p.available_quantity <= 0 %}is-oos{% endif %}" data-id="{{ p.id }}">
       <div class="perfume-media" data-detail-id="{{ p.id }}">
-        <img src="{{ p.image_url or '/static/images/icon-512.png' }}" alt="{{ p.name }} — {{ p.brand }}" loading="lazy">
+        {% set img_src = p.image_url or '/static/images/icon-512.png' %}
+        <img src="{{ img_src }}{% if img_src.startswith('/static/images/perfumes/') %}?v=2{% endif %}" alt="{{ p.name }} — {{ p.brand }}" loading="lazy">
         {% if p.available_quantity <= 0 %}
           <span class="badge badge-err">Rupture de stock</span>
         {% elif p.available_quantity == 1 %}
@@ -188,5 +189,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/shop.js?v=3"></script>
+<script src="/static/js/shop.js?v=4"></script>
 {% endblock %}
