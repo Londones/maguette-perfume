@@ -216,5 +216,174 @@
     }
   });
 
+  // 6. Dashboard Analytics Charts
+  function initDashboardCharts() {
+    const dataEl = document.getElementById("dashboard-analytics-data");
+    if (!dataEl || typeof window.Chart === "undefined") return;
+
+    let analytics;
+    try {
+      analytics = JSON.parse(dataEl.textContent || "{}");
+    } catch {
+      return;
+    }
+
+    Chart.defaults.font.family = '"DM Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+    Chart.defaults.color = "#6E6169";
+
+    const ordersCtx = document.getElementById("chart-orders-finance");
+    if (ordersCtx && Array.isArray(analytics.orders_chart) && analytics.orders_chart.length > 0) {
+      new Chart(ordersCtx, {
+        type: "bar",
+        data: {
+          labels: analytics.orders_chart.map((o) => o.label),
+          datasets: [
+            {
+              label: "Vente (€)",
+              data: analytics.orders_chart.map((o) => o.revenue_euros),
+              backgroundColor: "#5B3758",
+              borderRadius: 6,
+              barPercentage: 0.72,
+            },
+            {
+              label: "Bénéfice (€)",
+              data: analytics.orders_chart.map((o) => o.profit_euros),
+              backgroundColor: "#2F6B4F",
+              borderRadius: 6,
+              barPercentage: 0.72,
+            },
+            {
+              label: "Coût achat (€)",
+              data: analytics.orders_chart.map((o) => o.cost_euros),
+              backgroundColor: "#D6C9B8",
+              borderRadius: 6,
+              barPercentage: 0.72,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 12, usePointStyle: true } },
+            tooltip: {
+              callbacks: {
+                afterTitle: (items) => {
+                  const idx = items[0]?.dataIndex ?? 0;
+                  const row = analytics.orders_chart[idx];
+                  return row ? `${row.customer_name} (${row.bottles} fl.)` : "";
+                },
+                label: (ctx) => `${ctx.dataset.label} : ${ctx.parsed.y} €`,
+              },
+            },
+          },
+          scales: {
+            x: { grid: { display: false } },
+            y: {
+              beginAtZero: true,
+              grid: { color: "#EFE8DF" },
+              ticks: { callback: (v) => `${v} €` },
+            },
+          },
+        },
+      });
+    }
+
+    const topCtx = document.getElementById("chart-top-sold");
+    if (topCtx && Array.isArray(analytics.top_sold) && analytics.top_sold.length > 0) {
+      const palette = [
+        "#5B3758",
+        "#8B6A88",
+        "#2F6B4F",
+        "#C98A2E",
+        "#A36D7E",
+        "#6D7F91",
+        "#B59E84",
+        "#472945",
+      ];
+      new Chart(topCtx, {
+        type: "doughnut",
+        data: {
+          labels: analytics.top_sold.map((t) => `${t.label} (${t.quantity})`),
+          datasets: [
+            {
+              data: analytics.top_sold.map((t) => t.quantity),
+              backgroundColor: palette.slice(0, analytics.top_sold.length),
+              borderColor: "#FFFFFF",
+              borderWidth: 2,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "58%",
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 11, padding: 10, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const row = analytics.top_sold[ctx.dataIndex];
+                  return `${row.brand} : ${row.quantity} flacon(s) (${row.revenue_euros} €)`;
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+
+    const stockCtx = document.getElementById("chart-stock-brand");
+    if (stockCtx && Array.isArray(analytics.stock_by_brand) && analytics.stock_by_brand.length > 0) {
+      new Chart(stockCtx, {
+        type: "bar",
+        data: {
+          labels: analytics.stock_by_brand.map((b) => b.brand),
+          datasets: [
+            {
+              label: "Disponible",
+              data: analytics.stock_by_brand.map((b) => b.available),
+              backgroundColor: "#5B3758",
+              borderRadius: 4,
+            },
+            {
+              label: "Réservé",
+              data: analytics.stock_by_brand.map((b) => b.reserved),
+              backgroundColor: "#C98A2E",
+              borderRadius: 4,
+            },
+          ],
+        },
+        options: {
+          indexAxis: "y",
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 12, usePointStyle: true } },
+          },
+          scales: {
+            x: {
+              stacked: true,
+              beginAtZero: true,
+              ticks: { stepSize: 1, precision: 0 },
+              grid: { color: "#EFE8DF" },
+            },
+            y: {
+              stacked: true,
+              grid: { display: false },
+              ticks: { font: { size: 11 } },
+            },
+          },
+        },
+      });
+    }
+  }
+
   initPushUI();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initDashboardCharts);
+  } else {
+    initDashboardCharts();
+  }
 })();

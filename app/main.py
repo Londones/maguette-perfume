@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import expire_stale_reservations, init_db
+from app.migrations import run_migrations
 from app.notifications import ensure_vapid_keys
 from app.routes import admin, shop, webhooks
 from app.seed import seed_initial_data
@@ -42,6 +43,7 @@ async def lifespan(_: FastAPI):
     settings = get_settings()
     init_db()
     seed_initial_data()
+    run_migrations()
     expire_stale_reservations()
     ensure_vapid_keys()
     logger.info("Base SQLite prête : %s", settings.db_path)

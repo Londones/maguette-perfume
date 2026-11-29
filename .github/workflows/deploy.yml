@@ -1,0 +1,45 @@
+name: Tests et déploiement ZaneOps
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests Python
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Configurer Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt
+
+      - name: Exécuter la suite de tests
+        run: pytest -v
+
+  deploy:
+    name: Déclencher le déploiement ZaneOps
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+    steps:
+      - name: Appeler le webhook ZaneOps
+        run: |
+          if [ -z "$DEPLOY_WEBHOOK_URL" ]; then
+            echo "Secret DEPLOY_WEBHOOK_URL non configuré : déploiement ignoré."
+            echo "Ajoutez DEPLOY_WEBHOOK_URL dans Settings > Secrets and variables > Actions."
+            exit 0
+          fi
+          curl -fsSL -X PUT "$DEPLOY_WEBHOOK_URL"
+          echo "Déploiement ZaneOps déclenché."

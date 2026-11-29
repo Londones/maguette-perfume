@@ -39,6 +39,25 @@
   const modalMeta = document.getElementById("modal-meta");
   const modalDesc = document.getElementById("modal-desc");
   const modalAddBtn = document.getElementById("modal-add-btn");
+  const toastEl = document.getElementById("shop-toast");
+  let toastTimer = null;
+
+  function showToast(text) {
+    if (!toastEl) return;
+    toastEl.textContent = text;
+    toastEl.classList.add("visible");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove("visible");
+    }, 1800);
+  }
+
+  function pulseCartBadge() {
+    if (!headerCartCount) return;
+    headerCartCount.classList.remove("pulse");
+    void headerCartCount.offsetWidth;
+    headerCartCount.classList.add("pulse");
+  }
 
   function loadCart() {
     try {
@@ -128,7 +147,7 @@
     return list;
   }
 
-  function renderCatalog() {
+  function renderCatalog(animate = true) {
     const list = filteredPerfumes();
     resultsCountEl.textContent = `${list.length} parfum${list.length > 1 ? "s" : ""}`;
 
@@ -139,11 +158,13 @@
     }
 
     gridEl.innerHTML = list
-      .map((p) => {
+      .map((p, idx) => {
         const inCart = cart.find((c) => Number(c.perfume_id) === Number(p.id));
         const inCartQty = inCart ? inCart.quantity : 0;
         const maxReached = inCartQty >= p.available_quantity;
         const oosClass = p.available_quantity <= 0 ? "is-oos" : "";
+        const animClass = animate ? "animate-in" : "";
+        const delayStyle = animate ? `style="animation-delay:${Math.min(idx * 25, 220)}ms"` : "";
         const imgUrl = escapeHtml(p.image_url || "/static/images/icon-512.png");
 
         let btnHtml = "";
@@ -158,7 +179,7 @@
         }
 
         return `
-          <article class="perfume-card ${oosClass}" data-id="${p.id}">
+          <article class="perfume-card ${oosClass} ${animClass}" ${delayStyle} data-id="${p.id}">
             <div class="perfume-media" data-detail-id="${p.id}">
               <img src="${imgUrl}" alt="${escapeHtml(p.name)} — ${escapeHtml(p.brand)}" loading="lazy">
               ${stockBadgeHtml(p.available_quantity)}
@@ -228,7 +249,9 @@
     }
     saveCart();
     renderCart();
-    renderCatalog();
+    renderCatalog(false);
+    pulseCartBadge();
+    showToast(`${p.name} ajouté au panier`);
   }
 
   function updateQty(perfumeId, delta) {
@@ -243,7 +266,7 @@
     }
     saveCart();
     renderCart();
-    renderCatalog();
+    renderCatalog(false);
   }
 
   function openCart() {

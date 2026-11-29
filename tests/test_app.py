@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.auth import make_order_token
 from app.config import get_settings
 from app.database import (
+    get_dashboard_analytics,
     get_dashboard_stats,
     get_order_by_code,
     get_perfume,
@@ -20,6 +21,7 @@ from app.database import (
     list_public_perfumes,
     write_tx,
 )
+from app.migrations import run_migrations
 from app.notifications import normalize_whatsapp_phone
 
 # Unicode emoji block detector
@@ -74,10 +76,25 @@ def test_seed_inventory_and_historical_sales(client: TestClient) -> None:
     assert stats["available_bottles"] == 29
     assert stats["reserved_bottles"] == 0
     assert stats["out_of_stock_count"] == 3
-    assert stats["paid_count"] == 1
-    assert stats["revenue_cents"] == 59200  # 592 €
-    assert stats["cost_cents"] == 29600     # 296 €
-    assert stats["profit_cents"] == 29600   # 296 €
+    assert stats["paid_count"] == 2
+    assert stats["revenue_cents"] == 53200  # 282 € + 250 €
+    assert stats["cost_cents"] == 29600     # 157 € + 139 €
+    assert stats["profit_cents"] == 23600   # 125 € + 111 €
+
+    o1, o1_items = get_order_by_code("CMD-0001")
+    o2, o2_items = get_order_by_code("CMD-0002")
+    assert o1["total_selling_cents"] == 28200
+    assert o1["total_buying_cents"] == 15700
+    assert sum(it["quantity"] for it in o1_items) == 6
+    assert o2["total_selling_cents"] == 25000
+    assert o2["total_buying_cents"] == 13900
+    assert sum(it["quantity"] for it in o2_items) == 5
+
+    analytics = get_dashboard_analytics()
+    assert len(analytics["orders_chart"]) == 2
+    assert len(analytics["stock_by_brand"]) > 0
+    assert len(analytics["top_sold"]) > 0
+    assert analytics["margin_pct"] == 44.4
 
 
 def test_public_storefront_hides_prices_and_has_no_emojis(client: TestClient) -> None:
@@ -116,7 +133,7 @@ def test_reservation_confirm_with_custom_prices_and_cancel(client: TestClient) -
     )
     assert res.status_code == 201
     code = res.json()["order_code"]
-    assert code == "CMD-0002"
+    assert code == "CMD-0003"
 
     # Confirmation page has NO prices & NO emojis, and includes WhatsApp link to mom
     conf = client.get(f"/commande/{code}")
@@ -161,11 +178,11 @@ def test_reservation_confirm_with_custom_prices_and_cancel(client: TestClient) -
     assert bleu_paid["reserved_quantity"] == 0
     assert bleu_paid["available_quantity"] == 1
 
-    # Revenue updated by +45€ (592 + 45 = 637€) and profit by +20€ (296 + 20 = 316€)
+    # Revenue updated by +45€ (532 + 45 = 577€) and profit by +20€ (236 + 20 = 256€)
     stats = get_dashboard_stats()
-    assert stats["revenue_cents"] == 63700
+    assert stats["revenue_cents"] == 57700
     assert stats["cost_cents"] == 32100
-    assert stats["profit_cents"] == 31600
+    assert stats["profit_cents"] == 25600
 
     # 3. Admin updates selling price on already-paid order (e.g. from 45€ to 55€)
     price_resp = client.post(
@@ -175,8 +192,8 @@ def test_reservation_confirm_with_custom_prices_and_cancel(client: TestClient) -
     )
     assert price_resp.status_code == 303
     stats2 = get_dashboard_stats()
-    assert stats2["revenue_cents"] == 64700
-    assert stats2["profit_cents"] == 32600
+    assert stats2["revenue_cents"] == 58700
+    assert stats2["profit_cents"] == 26600
 
     # 4. Cancelling paid order restores physical stock and removes revenue
     cancel_resp = client.post(
@@ -188,7 +205,7 @@ def test_reservation_confirm_with_custom_prices_and_cancel(client: TestClient) -
     bleu_restored = get_perfume(bleu["id"])
     assert bleu_restored["stock_quantity"] == 2
     assert bleu_restored["available_quantity"] == 2
-    assert get_dashboard_stats()["revenue_cents"] == 59200
+    assert get_dashboard_stats()["revenue_cents"] == 53200
 
 
 def test_expiration_releases_stock_and_late_confirm(client: TestClient) -> None:
@@ -349,3 +366,66 @@ def test_pwa_push_whatsapp_and_sms_webhook(client: TestClient) -> None:
     assert sms_ok.status_code == 200
     assert sms_ok.json()["status"] == "paid"
     assert get_order_by_code(code)[0]["status"] == "paid"
+
+
+def test_migration_splits_legacy_historical_order(client: TestClient) -> None:
+    # Create a real non-historical customer order occupying CMD-0002 to test fallback code handling too
+    bleu = next(p for p in list_public_perfumes() if p["slug"] == "bleu-de-chanel-edp")
+    client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Client Existant",
+            "customer_phone": "06 11 11 11 11",
+            "items": [{"perfume_id": bleu["id"], "quantity": 1}],
+        },
+    )
+
+    # Simulate legacy DB state: 1 single historical order at 59200 cents and migration not yet recorded
+    with write_tx() as conn:
+        conn.execute("DELETE FROM orders WHERE is_historical = 1")
+        conn.execute("DELETE FROM schema_migrations")
+        conn.execute(
+            """
+            INSERT INTO orders (
+                order_code, customer_name, customer_phone, customer_note,
+                status, total_selling_cents, total_buying_cents,
+                is_historical, created_at, confirmed_at
+            ) VALUES ('CMD-0001', 'Ventes initiales (historique)', '', 'Legacy', 'paid', 59200, 29600, 1, '2026-11-29T00:00:00Z', '2026-11-29T00:00:00Z')
+            """
+        )
+
+    assert get_dashboard_stats()["revenue_cents"] == 59200
+
+    # Running migrations splits legacy historical row into the 2 historical orders without touching physical stock
+    run_migrations()
+    run_migrations()  # Idempotent
+
+    stats = get_dashboard_stats()
+    assert stats["physical_bottles"] == 29
+    assert stats["revenue_cents"] == 53200
+    assert stats["cost_cents"] == 29600
+    assert stats["profit_cents"] == 23600
+
+
+def test_dashboard_charts_and_zero_emojis(client: TestClient) -> None:
+    _login_admin(client)
+    dash = client.get("/admin")
+    assert dash.status_code == 200
+    assert "dashboard-analytics-data" in dash.text
+    assert "chart-orders-finance" in dash.text
+    assert "chart-top-sold" in dash.text
+    assert "chart-stock-brand" in dash.text
+    assert not EMOJI_RE.search(dash.text)
+
+    chart_js = client.get("/static/js/vendor/chart.umd.min.js")
+    assert chart_js.status_code == 200
+    assert len(chart_js.content) > 100000
+
+    # Verify zero emojis across all app source/template/static files (excluding vendor)
+    app_root = Path(__file__).resolve().parent.parent / "app"
+    for p in app_root.rglob("*"):
+        if "vendor" in p.parts:
+            continue
+        if p.is_file() and p.suffix in {".py", ".html", ".css", ".js"}:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            assert not EMOJI_RE.search(txt), f"Emoji found in {p}"

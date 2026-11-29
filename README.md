@@ -19,18 +19,23 @@ Application web mobile-first (100 % en français) pour présenter le stock de pa
 3. Ouvrez l'application installée depuis l'écran d'accueil puis touchez **Activer les alertes** et **Envoyer un test**.
 4. Optionnel : renseignez `MOM_WHATSAPP_NUMBER` (ex. `33612345678`) pour proposer aux clients un bouton WhatsApp pré-rempli après leur réservation, et `NTFY_URL` / `SMTP_*` en sauvegarde gratuite.
 
-## Déploiement sur ZaneOps
+## Déploiement sur ZaneOps & déploiement automatique sur `git push`
 
-1. Créez un service **Dockerfile** pointant vers ce dépôt privé GitHub.
-2. Port exposé : `8000` (healthcheck sur `/health`).
+1. Dans **ZaneOps**, créez un service **Git / Dockerfile** relié à votre dépôt privé GitHub (`Londones/maguette-perfume`, branche `main`).
+2. Port exposé : `8000` (healthcheck sur `/health`), domaine : `maguette.awain.tech`.
 3. **Volume persistant obligatoire** : montez un volume sur `/data` (contient `maguette.db`, les images importées dans `/data/uploads` et `vapid.json`).
-4. **Variables d'environnement** (voir `.env.example`) :
+4. **Variables d'environnement** dans ZaneOps (voir `.env.example`) :
    - `ADMIN_USERNAME`
    - `ADMIN_PASSWORD`
    - `SECRET_KEY` (`openssl rand -hex 32`)
    - `SITE_URL=https://maguette.awain.tech`
    - `RESERVATION_HOURS=48`
    - `MOM_WHATSAPP_NUMBER=336...`
+5. **Déploiement automatique à chaque `git push` sur `main`** :
+   - Le workflow [deploy.yml](.github/workflows/deploy.yml) exécute `pytest -v` puis déclenche ZaneOps via `PUT`.
+   - Dans **ZaneOps > Service > Settings**, copiez la **Deployment Webhook URL**.
+   - Dans **GitHub > Settings > Secrets and variables > Actions**, ajoutez le secret **`DEPLOY_WEBHOOK_URL`** avec cette URL.
+   - *(Optionnel : si vous avez activé le webhook natif GitHub App dans ZaneOps, ce secret reste facultatif.)*
 
 ## Développement & Tests locaux (Docker)
 

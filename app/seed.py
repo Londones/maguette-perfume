@@ -253,16 +253,90 @@ INITIAL_PERFUMES = [
     },
 ]
 
-# Historical sold bottles before the website launched (7 lines, 11 bottles)
-HISTORICAL_SOLD_ITEMS = [
-    ("alien-mugler-edp", 2),
-    ("miss-dior-edp", 1),
-    ("coco-mademoiselle-intense", 1),
-    ("chanel-n5-edp", 3),
-    ("burberry-her-edp", 1),
-    ("terre-dhermes-edt", 2),
-    ("la-petite-robe-noire-absolue", 1),
+MIGRATION_HISTORICAL_V2 = "001_split_historical_orders_v2"
+
+# Two historical confirmed orders before the website launched (11 bottles total)
+HISTORICAL_ORDERS = [
+    {
+        "order_code": "CMD-0001",
+        "fallback_code": "HIST-0001",
+        "customer_name": "Vente historique #1",
+        "customer_note": "Vente réalisée avant la mise en ligne (47 € par parfum).",
+        "items": [
+            ("alien-mugler-edp", 2, 4700),
+            ("burberry-her-edp", 1, 4700),
+            ("coco-mademoiselle-intense", 1, 4700),
+            ("miss-dior-edp", 1, 4700),
+            ("chanel-n5-edp", 1, 4700),
+        ],
+    },
+    {
+        "order_code": "CMD-0002",
+        "fallback_code": "HIST-0002",
+        "customer_name": "Vente historique #2",
+        "customer_note": "Vente réalisée avant la mise en ligne (50 € par parfum).",
+        "items": [
+            ("terre-dhermes-edt", 2, 5000),
+            ("la-petite-robe-noire-absolue", 1, 5000),
+            ("chanel-n5-edp", 2, 5000),
+        ],
+    },
 ]
+
+
+def insert_historical_orders(conn, now_str: str) -> None:
+    """Insert the two historical confirmed orders using current perfume rows."""
+    perfume_rows = conn.execute("SELECT * FROM perfumes").fetchall()
+    by_slug = {r["slug"]: dict(r) for r in perfume_rows}
+    defaults_by_slug = {p["slug"]: p for p in INITIAL_PERFUMES}
+
+    for spec in HISTORICAL_ORDERS:
+        code = spec["order_code"]
+        conflict = conn.execute("SELECT id FROM orders WHERE order_code = ?", (code,)).fetchone()
+        if conflict is not None:
+            code = spec["fallback_code"]
+
+        total_sell = 0
+        total_buy = 0
+        resolved_lines = []
+        for slug, qty, unit_sell_cents in spec["items"]:
+            p = by_slug.get(slug) or defaults_by_slug[slug]
+            pid = p.get("id")
+            unit_buy_cents = int(p["buying_price_cents"])
+            total_sell += unit_sell_cents * qty
+            total_buy += unit_buy_cents * qty
+            resolved_lines.append((pid, p["name"], p["brand"], int(p["volume_ml"]), qty, unit_sell_cents, unit_buy_cents))
+
+        cur = conn.execute(
+            """
+            INSERT INTO orders (
+                order_code, customer_name, customer_phone, customer_note,
+                status, total_selling_cents, total_buying_cents,
+                is_historical, created_at, confirmed_at
+            ) VALUES (?, ?, '', ?, 'paid', ?, ?, 1, ?, ?)
+            """,
+            (
+                code,
+                spec["customer_name"],
+                spec["customer_note"],
+                total_sell,
+                total_buy,
+                now_str,
+                now_str,
+            ),
+        )
+        order_id = int(cur.lastrowid)
+
+        for pid, name, brand, vol, qty, sell_c, buy_c in resolved_lines:
+            conn.execute(
+                """
+                INSERT INTO order_items (
+                    order_id, perfume_id, perfume_name, brand, volume_ml,
+                    quantity, unit_selling_cents, unit_buying_cents
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (order_id, pid, name, brand, vol, qty, sell_c, buy_c),
+            )
 
 
 def seed_initial_data() -> None:
@@ -272,9 +346,8 @@ def seed_initial_data() -> None:
         if int(existing["cnt"]) > 0:
             return
 
-        slug_to_row: dict[str, tuple[int, dict]] = {}
         for p in INITIAL_PERFUMES:
-            cur = conn.execute(
+            conn.execute(
                 """
                 INSERT INTO perfumes (
                     slug, name, brand, concentration, volume_ml, gender,
@@ -298,53 +371,9 @@ def seed_initial_data() -> None:
                     now_str,
                 ),
             )
-            slug_to_row[p["slug"]] = (int(cur.lastrowid), p)
 
-        total_sell = 0
-        total_buy = 0
-        for slug, qty in HISTORICAL_SOLD_ITEMS:
-            _, p = slug_to_row[slug]
-            total_sell += p["selling_price_cents"] * qty
-            total_buy += p["buying_price_cents"] * qty
-
-        cur = conn.execute(
-            """
-            INSERT INTO orders (
-                order_code, customer_name, customer_phone, customer_note,
-                status, total_selling_cents, total_buying_cents,
-                is_historical, created_at, confirmed_at
-            ) VALUES (?, ?, ?, ?, 'paid', ?, ?, 1, ?, ?)
-            """,
-            (
-                "CMD-0001",
-                "Ventes initiales (historique)",
-                "",
-                "Ventes réalisées avant la mise en ligne du site.",
-                total_sell,
-                total_buy,
-                now_str,
-                now_str,
-            ),
+        insert_historical_orders(conn, now_str)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+            (MIGRATION_HISTORICAL_V2, now_str),
         )
-        order_id = int(cur.lastrowid)
-
-        for slug, qty in HISTORICAL_SOLD_ITEMS:
-            pid, p = slug_to_row[slug]
-            conn.execute(
-                """
-                INSERT INTO order_items (
-                    order_id, perfume_id, perfume_name, brand, volume_ml,
-                    quantity, unit_selling_cents, unit_buying_cents
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    order_id,
-                    pid,
-                    p["name"],
-                    p["brand"],
-                    p["volume_ml"],
-                    qty,
-                    p["selling_price_cents"],
-                    p["buying_price_cents"],
-                ),
-            )

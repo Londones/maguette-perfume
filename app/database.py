@@ -151,6 +151,11 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_perfumes_brand ON perfumes(brand);
             CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
             CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
@@ -929,6 +934,100 @@ def get_dashboard_stats() -> dict[str, Any]:
             "stock_retail_cents": int(stock["stock_retail_cents"]),
             "out_of_stock_count": int(stock["out_of_stock_count"] or 0),
             "total_perfumes": int(stock["total_perfumes"]),
+        }
+
+
+def get_dashboard_analytics() -> dict[str, Any]:
+    """Return chart-ready analytics for the admin dashboard."""
+    expire_stale_reservations()
+    with read_conn() as conn:
+        paid_rows = conn.execute(
+            """
+            SELECT
+                o.id,
+                o.order_code,
+                o.customer_name,
+                o.total_selling_cents,
+                o.total_buying_cents,
+                COALESCE(SUM(oi.quantity), 0) AS bottles
+            FROM orders o
+            LEFT JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.status = 'paid'
+            GROUP BY o.id
+            ORDER BY o.id ASC
+            """
+        ).fetchall()
+
+        orders_chart: list[dict[str, Any]] = []
+        total_rev = 0
+        total_cost = 0
+        for r in paid_rows:
+            rev_cents = int(r["total_selling_cents"])
+            cost_cents = int(r["total_buying_cents"])
+            total_rev += rev_cents
+            total_cost += cost_cents
+            orders_chart.append(
+                {
+                    "label": r["order_code"],
+                    "customer_name": r["customer_name"],
+                    "revenue_euros": round(rev_cents / 100.0, 2),
+                    "cost_euros": round(cost_cents / 100.0, 2),
+                    "profit_euros": round((rev_cents - cost_cents) / 100.0, 2),
+                    "bottles": int(r["bottles"]),
+                }
+            )
+
+        brand_rows = conn.execute(
+            """
+            SELECT
+                brand,
+                COALESCE(SUM(MAX(0, stock_quantity - reserved_quantity)), 0) AS available,
+                COALESCE(SUM(reserved_quantity), 0) AS reserved
+            FROM perfumes
+            GROUP BY brand
+            ORDER BY (available + reserved) DESC, brand COLLATE NOCASE ASC
+            """
+        ).fetchall()
+        stock_by_brand = [
+            {
+                "brand": r["brand"],
+                "available": int(r["available"]),
+                "reserved": int(r["reserved"]),
+            }
+            for r in brand_rows
+        ]
+
+        top_rows = conn.execute(
+            """
+            SELECT
+                oi.perfume_name,
+                oi.brand,
+                COALESCE(SUM(oi.quantity), 0) AS quantity,
+                COALESCE(SUM(oi.quantity * oi.unit_selling_cents), 0) AS revenue_cents
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.status = 'paid'
+            GROUP BY oi.perfume_name, oi.brand
+            ORDER BY quantity DESC, revenue_cents DESC, oi.perfume_name COLLATE NOCASE ASC
+            LIMIT 8
+            """
+        ).fetchall()
+        top_sold = [
+            {
+                "label": r["perfume_name"],
+                "brand": r["brand"],
+                "quantity": int(r["quantity"]),
+                "revenue_euros": round(int(r["revenue_cents"]) / 100.0, 2),
+            }
+            for r in top_rows
+        ]
+
+        margin_pct = round(((total_rev - total_cost) / total_rev) * 100.0, 1) if total_rev > 0 else 0.0
+        return {
+            "orders_chart": orders_chart,
+            "stock_by_brand": stock_by_brand,
+            "top_sold": top_sold,
+            "margin_pct": margin_pct,
         }
 
 

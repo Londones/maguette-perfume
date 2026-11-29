@@ -1,6 +1,10 @@
 {% extends "admin/base_admin.html" %}
 {% block admin_title %}Tableau de bord{% endblock %}
 
+{% block head_extra %}
+<script src="/static/js/vendor/chart.umd.min.js?v=1" defer></script>
+{% endblock %}
+
 {% block admin_content %}
 <section class="kpi-grid" aria-label="Indicateurs clés">
   <div class="kpi-card">
@@ -25,6 +29,59 @@
       {{ stats.physical_bottles }} en stock ({{ stats.stock_cost_cents | euros }} achat)
     </div>
   </div>
+</section>
+
+<section class="stack-list" style="margin-bottom:20px;" aria-label="Vue d'ensemble graphique">
+  <div class="row-between">
+    <h2 class="section-title" style="margin:0;">Vue d'ensemble</h2>
+    <span class="badge badge-plum">Marge nette : {{ ('%.1f' % analytics.margin_pct).replace('.', ',') }} %</span>
+  </div>
+
+  <div class="charts-grid">
+    <div class="card chart-card chart-card-wide">
+      <div class="row-between" style="margin-bottom:10px;">
+        <h3 class="chart-title">Chiffre d'affaires et bénéfice par vente</h3>
+        <span class="perfume-meta">{{ stats.paid_count }} vente(s)</span>
+      </div>
+      {% if analytics.orders_chart %}
+      <div class="chart-box chart-box-tall">
+        <canvas id="chart-orders-finance"></canvas>
+      </div>
+      {% else %}
+      <p class="perfume-meta" style="margin:24px 0; text-align:center;">Aucune vente confirmée pour le moment.</p>
+      {% endif %}
+    </div>
+
+    <div class="card chart-card">
+      <div class="row-between" style="margin-bottom:10px;">
+        <h3 class="chart-title">Parfums les plus vendus</h3>
+        <span class="perfume-meta">En flacons</span>
+      </div>
+      {% if analytics.top_sold %}
+      <div class="chart-box">
+        <canvas id="chart-top-sold"></canvas>
+      </div>
+      {% else %}
+      <p class="perfume-meta" style="margin:24px 0; text-align:center;">Aucune vente enregistrée.</p>
+      {% endif %}
+    </div>
+
+    <div class="card chart-card">
+      <div class="row-between" style="margin-bottom:10px;">
+        <h3 class="chart-title">Stock actuel par marque</h3>
+        <span class="perfume-meta">{{ stats.physical_bottles }} flacons</span>
+      </div>
+      {% if analytics.stock_by_brand %}
+      <div class="chart-box">
+        <canvas id="chart-stock-brand"></canvas>
+      </div>
+      {% else %}
+      <p class="perfume-meta" style="margin:24px 0; text-align:center;">Aucun parfum en catalogue.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <script id="dashboard-analytics-data" type="application/json">{{ analytics | tojson }}</script>
 </section>
 
 <section class="card stack-list" style="margin-bottom:20px;" id="push-card" data-vapid-key="{{ vapid_public_key }}">

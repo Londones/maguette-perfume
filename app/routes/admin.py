@@ -34,6 +34,7 @@ from app.database import (
     create_perfume,
     delete_perfume,
     delete_push_subscription,
+    get_dashboard_analytics,
     get_dashboard_stats,
     get_order_by_id,
     get_perfume,
@@ -189,6 +190,7 @@ def admin_dashboard(request: Request) -> HTMLResponse:
         return auth
 
     stats = get_dashboard_stats()
+    analytics = get_dashboard_analytics()
     pending_orders = [_enrich_order_links(o) for o in list_orders(status_filter="pending")]
     _, vapid_public_key = ensure_vapid_keys()
     push_count = count_push_subscriptions()
@@ -201,6 +203,7 @@ def admin_dashboard(request: Request) -> HTMLResponse:
         {
             "active_nav": "dashboard",
             "stats": stats,
+            "analytics": analytics,
             "pending_orders": pending_orders,
             "vapid_public_key": vapid_public_key,
             "push_count": push_count,
