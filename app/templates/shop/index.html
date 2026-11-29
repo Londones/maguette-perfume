@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% block title %}Chez Maguette — Parfums disponibles{% endblock %}
+
+{% block body %}
+<header class="site-header">
+  <div class="container header-inner">
+    <div class="brand-lockup">
+      <h1 class="brand-title">Chez Maguette</h1>
+      <p class="brand-sub">Parfums disponibles</p>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="btn btn-primary cart-btn" id="open-cart-btn" aria-label="Ouvrir le panier">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M6 7h12l-1 13H7L6 7z"/>
+          <path d="M9 7V5a3 3 0 0 1 6 0v2"/>
+        </svg>
+        <span>Panier</span>
+        <span class="cart-badge" id="header-cart-count">0</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <section class="shop-controls" aria-label="Filtres du catalogue">
+    <div class="search-row">
+      <div class="search-wrap">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="m20 20-3.5-3.5"/>
+        </svg>
+        <input type="search" id="search-input" class="input" placeholder="Rechercher un parfum ou une marque..." autocomplete="off">
+      </div>
+    </div>
+
+    <div class="chips-scroll" id="brand-chips" role="tablist" aria-label="Filtrer par marque">
+      <button type="button" class="chip active" data-brand="">Toutes les marques</button>
+      {% for b in brands %}
+      <button type="button" class="chip" data-brand="{{ b }}">{{ b }}</button>
+      {% endfor %}
+    </div>
+
+    <div class="filter-meta-row">
+      <div class="filter-inline">
+        <select id="gender-filter" class="select" aria-label="Filtrer par genre">
+          <option value="">Tous les genres</option>
+          <option value="femme">Femme</option>
+          <option value="homme">Homme</option>
+          <option value="mixte">Mixte</option>
+        </select>
+
+        <select id="sort-select" class="select" aria-label="Trier les parfums">
+          <option value="available">Disponibles d'abord</option>
+          <option value="brand">Marque (A à Z)</option>
+          <option value="name">Nom (A à Z)</option>
+        </select>
+
+        <label class="toggle-label">
+          <input type="checkbox" id="in-stock-only">
+          <span>En stock uniquement</span>
+        </label>
+      </div>
+
+      <span class="results-count" id="results-count">{{ perfumes|length }} parfums</span>
+    </div>
+  </section>
+
+  <section class="catalog-grid" id="catalog-grid" aria-label="Liste des parfums">
+    {% for p in perfumes %}
+    <article class="perfume-card {% if p.available_quantity <= 0 %}is-oos{% endif %}" data-id="{{ p.id }}">
+      <div class="perfume-media" data-detail-id="{{ p.id }}">
+        <img src="{{ p.image_url or '/static/images/icon-512.png' }}" alt="{{ p.name }} — {{ p.brand }}" loading="lazy">
+        {% if p.available_quantity <= 0 %}
+          <span class="badge badge-err">Rupture de stock</span>
+        {% elif p.available_quantity == 1 %}
+          <span class="badge badge-warn">Dernier exemplaire</span>
+        {% else %}
+          <span class="badge badge-ok">En stock ({{ p.available_quantity }})</span>
+        {% endif %}
+      </div>
+      <div class="perfume-body">
+        <div class="perfume-brand">{{ p.brand }}</div>
+        <h2 class="perfume-name" data-detail-id="{{ p.id }}">{{ p.name }}</h2>
+        <div class="perfume-meta">{{ p.concentration }} &middot; {{ p.volume_ml }} ml</div>
+        <div class="perfume-actions">
+          {% if p.available_quantity > 0 %}
+            <button type="button" class="btn btn-soft btn-block btn-sm" data-add-id="{{ p.id }}">Ajouter au panier</button>
+          {% else %}
+            <button type="button" class="btn btn-secondary btn-block btn-sm" disabled>Indisponible</button>
+          {% endif %}
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </section>
+</main>
+
+<footer class="container footer-note">
+  Chez Maguette &middot; Réservation gratuite sans paiement en ligne &middot; Remise en main propre
+</footer>
+
+<div class="sticky-cart-bar" id="sticky-cart-bar">
+  <div>
+    <strong id="sticky-cart-label">Votre panier (0 article)</strong>
+  </div>
+  <button type="button" class="btn btn-secondary btn-sm" id="sticky-open-cart-btn">Voir le panier</button>
+</div>
+
+<div class="backdrop" id="backdrop"></div>
+
+<!-- Cart Drawer -->
+<aside class="drawer" id="cart-drawer" aria-label="Votre panier" aria-hidden="true">
+  <div class="drawer-header">
+    <h2 class="drawer-title">Votre sélection</h2>
+    <button type="button" class="icon-btn" id="close-cart-btn" aria-label="Fermer le panier">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M18 6 6 18M6 6l12 12"/>
+      </svg>
+    </button>
+  </div>
+  <div class="drawer-body">
+    <div id="cart-items-list" class="stack-list"></div>
+
+    <div id="cart-empty-state" class="card" style="text-align:center; display:none;">
+      <p style="margin:0 0 8px; color:var(--ink-muted);">Votre panier est vide pour le moment.</p>
+      <p style="margin:0; font-size:0.88rem; color:var(--ink-muted);">Ajoutez les parfums disponibles qui vous intéressent pour les réserver.</p>
+    </div>
+
+    <form id="checkout-form" class="form-stack" style="display:none;">
+      <div class="notice-box">
+        <strong>Réservation temporaire de {{ reservation_hours }} heures :</strong>
+        votre demande bloque les parfums sélectionnés pendant {{ reservation_hours }} h.
+        Maguette vous contactera rapidement pour convenir du tarif et de la remise en main propre.
+        Sans confirmation de paiement sous {{ reservation_hours }} h, les flacons seront automatiquement remis en stock.
+      </div>
+
+      <div class="field">
+        <label for="customer_name">Votre prénom et nom *</label>
+        <input type="text" id="customer_name" name="customer_name" class="input" required minlength="2" placeholder="Ex : Aminata Diallo">
+      </div>
+
+      <div class="field">
+        <label for="customer_phone">Votre numéro de téléphone *</label>
+        <input type="tel" id="customer_phone" name="customer_phone" class="input" required placeholder="Ex : 06 12 34 56 78">
+      </div>
+
+      <div class="field">
+        <label for="customer_note">Précision ou disponibilité (facultatif)</label>
+        <textarea id="customer_note" name="customer_note" class="textarea" placeholder="Ex : Disponible en fin d'après-midi ou sur WhatsApp"></textarea>
+      </div>
+
+      <div id="checkout-error" class="notice-box notice-err" style="display:none;"></div>
+
+      <button type="submit" class="btn btn-primary btn-block" id="checkout-submit-btn">
+        Confirmer ma réservation
+      </button>
+    </form>
+  </div>
+</aside>
+
+<!-- Perfume Detail Modal -->
+<div class="modal" id="detail-modal" aria-hidden="true" role="dialog" aria-labelledby="modal-title">
+  <div class="modal-card">
+    <div class="row-between" style="margin-bottom:12px;">
+      <span class="perfume-brand" id="modal-brand"></span>
+      <button type="button" class="icon-btn" id="close-modal-btn" aria-label="Fermer la fiche">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="modal-img-wrap">
+      <img id="modal-img" src="" alt="">
+    </div>
+    <div class="row-between" style="margin-bottom:6px;">
+      <h2 id="modal-title" style="margin:0; font-family:var(--font-serif); font-size:1.45rem;"></h2>
+      <span id="modal-badge" class="badge"></span>
+    </div>
+    <div id="modal-meta" class="perfume-meta" style="margin-bottom:10px;"></div>
+    <p id="modal-desc" style="margin:0 0 16px; color:var(--ink); font-size:0.95rem;"></p>
+    <button type="button" class="btn btn-primary btn-block" id="modal-add-btn">Ajouter au panier</button>
+  </div>
+</div>
+
+<script id="initial-perfumes-data" type="application/json">{{ perfumes | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/shop.js?v=1"></script>
+{% endblock %}

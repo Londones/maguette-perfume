@@ -1,0 +1,133 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_title %}{% if mode == 'create' %}Nouveau parfum{% else %}Modifier {{ perfume.name }}{% endif %}{% endblock %}
+
+{% block admin_content %}
+<div class="row-between" style="margin-bottom:14px;">
+  <a href="/admin/parfums" class="btn btn-secondary btn-sm">Retour au stock</a>
+</div>
+
+<section class="card stack-list" style="max-width:680px;">
+  <h1 class="section-title" style="margin:0;">
+    {% if mode == 'create' %}Ajouter un parfum{% else %}Modifier : {{ perfume.name }}{% endif %}
+  </h1>
+
+  <form
+    method="post"
+    enctype="multipart/form-data"
+    action="{% if mode == 'create' %}/admin/parfums/nouveau{% else %}/admin/parfums/{{ perfume.id }}/modifier{% endif %}"
+    class="form-stack"
+  >
+    <div class="grid-2">
+      <div class="field">
+        <label for="name">Nom du parfum *</label>
+        <input type="text" id="name" name="name" class="input" value="{{ perfume.name }}" required>
+      </div>
+      <div class="field">
+        <label for="brand">Marque *</label>
+        <input type="text" id="brand" name="brand" class="input" list="brands-datalist" value="{{ perfume.brand }}" required>
+        <datalist id="brands-datalist">
+          {% for b in brands %}
+          <option value="{{ b }}">
+          {% endfor %}
+        </datalist>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="concentration">Concentration</label>
+        <input type="text" id="concentration" name="concentration" class="input" value="{{ perfume.concentration }}">
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="volume_ml">Contenance (ml)</label>
+          <input type="number" id="volume_ml" name="volume_ml" class="input" min="1" value="{{ perfume.volume_ml }}" required>
+        </div>
+        <div class="field">
+          <label for="gender">Genre</label>
+          <select id="gender" name="gender" class="select">
+            <option value="femme" {% if perfume.gender == 'femme' %}selected{% endif %}>Femme</option>
+            <option value="homme" {% if perfume.gender == 'homme' %}selected{% endif %}>Homme</option>
+            <option value="mixte" {% if perfume.gender == 'mixte' %}selected{% endif %}>Mixte</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="buying_price_euros">Prix d'achat unitaire (€) *</label>
+        <input
+          type="number"
+          step="0.01"
+          min="0"
+          id="buying_price_euros"
+          name="buying_price_euros"
+          class="input"
+          value="{{ perfume.buying_price_cents | euros_input }}"
+          required
+        >
+      </div>
+      <div class="field">
+        <label for="selling_price_euros">
+          Prix de vente par défaut (€)
+          <button type="button" class="btn btn-soft btn-sm" id="double-price-btn" style="min-height:26px; padding:2px 8px; margin-left:6px; font-size:0.75rem;">
+            x2 achat
+          </button>
+        </label>
+        <input
+          type="number"
+          step="0.01"
+          min="0"
+          id="selling_price_euros"
+          name="selling_price_euros"
+          class="input"
+          value="{{ perfume.selling_price_cents | euros_input }}"
+        >
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="stock_quantity">Stock physique total *</label>
+        <input type="number" id="stock_quantity" name="stock_quantity" class="input" min="{{ perfume.reserved_quantity or 0 }}" value="{{ perfume.stock_quantity }}" required>
+        {% if perfume.reserved_quantity %}
+        <span class="perfume-meta">{{ perfume.reserved_quantity }} flacon(s) actuellement réservé(s).</span>
+        {% endif %}
+      </div>
+      <div class="field" style="justify-content:center;">
+        <label class="toggle-label" style="margin-top:20px;">
+          <input type="checkbox" name="active" {% if perfume.active %}checked{% endif %}>
+          <span>Visible sur la boutique</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="description">Notes olfactives / description</label>
+      <textarea id="description" name="description" class="textarea">{{ perfume.description }}</textarea>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="image_file">Importer une photo (JPG, PNG, WebP)</label>
+        <input type="file" id="image_file" name="image_file" class="input" accept=".jpg,.jpeg,.png,.webp,image/*">
+      </div>
+      <div class="field">
+        <label for="image_url">Ou lien d'image</label>
+        <input type="text" id="image_url" name="image_url" class="input" value="{{ perfume.image_url }}" placeholder="/static/images/perfumes/...">
+      </div>
+    </div>
+
+    <button type="submit" class="btn btn-primary">
+      {% if mode == 'create' %}Ajouter le parfum{% else %}Enregistrer les modifications{% endif %}
+    </button>
+  </form>
+
+  {% if mode == 'edit' %}
+  <form method="post" action="/admin/parfums/{{ perfume.id }}/supprimer" style="margin-top:8px;">
+    <button type="submit" class="btn btn-danger btn-sm">Supprimer ce parfum</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

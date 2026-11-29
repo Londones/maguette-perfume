@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Connexion gestion — Chez Maguette{% endblock %}
+
+{% block body %}
+<main class="page-narrow" style="max-width:420px; margin-top:48px;">
+  <div class="card stack-list">
+    <div>
+      <h1 style="margin:0; font-family:var(--font-serif); font-size:1.75rem;">Chez Maguette</h1>
+      <p style="margin:4px 0 0; color:var(--ink-muted); font-size:0.92rem;">Connexion à l'espace de gestion</p>
+    </div>
+
+    {% if error %}
+    <div class="notice-box notice-err">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="/admin/connexion" class="form-stack">
+      <div class="field">
+        <label for="username">Identifiant</label>
+        <input type="text" id="username" name="username" class="input" value="{{ username }}" required autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="password">Mot de passe</label>
+        <input type="password" id="password" name="password" class="input" required autocomplete="current-password">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Se connecter</button>
+    </form>
+
+    <div style="text-align:center;">
+      <a href="/" style="font-size:0.88rem; color:var(--ink-muted);">Retour à la boutique</a>
+    </div>
+  </div>
+</main>
+{% endblock %}

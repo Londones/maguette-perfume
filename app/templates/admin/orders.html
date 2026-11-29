@@ -1,0 +1,128 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_title %}Commandes{% endblock %}
+
+{% block admin_content %}
+<div class="row-between" style="margin-bottom:14px;">
+  <h1 class="section-title" style="margin:0;">Commandes &amp; Ventes</h1>
+  <button type="button" class="btn btn-primary btn-sm" id="toggle-direct-sale-btn">+ Vente directe</button>
+</div>
+
+<section class="card stack-list" id="direct-sale-panel" style="display:none; margin-bottom:18px;">
+  <h2 class="section-title" style="margin:0; font-size:1.15rem;">Enregistrer une vente directe</h2>
+  <form method="post" action="/admin/commandes/vente-directe" class="form-stack">
+    <div class="grid-2">
+      <div class="field">
+        <label for="ds-perfume">Parfum *</label>
+        <select id="ds-perfume" name="perfume_id" class="select" required>
+          <option value="">Choisir un parfum disponible</option>
+          {% for p in perfumes %}
+          <option value="{{ p.id }}" data-default-price="{{ p.selling_price_cents | euros_input }}">
+            {{ p.brand }} — {{ p.name }} ({{ p.available_quantity }} disp.)
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="ds-qty">Quantité *</label>
+          <input type="number" id="ds-qty" name="quantity" class="input" min="1" value="1" required>
+        </div>
+        <div class="field">
+          <label for="ds-price">Prix de vente unitaire (€) *</label>
+          <input type="number" step="0.01" min="0" id="ds-price" name="unit_selling_euros" class="input" required placeholder="50">
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="ds-name">Nom de l'acheteur</label>
+        <input type="text" id="ds-name" name="customer_name" class="input" placeholder="Ex : Vente directe">
+      </div>
+      <div class="field">
+        <label for="ds-phone">Téléphone (facultatif)</label>
+        <input type="tel" id="ds-phone" name="customer_phone" class="input" placeholder="06...">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="ds-note">Remarque (facultatif)</label>
+      <input type="text" id="ds-note" name="customer_note" class="input" placeholder="Remise en main propre">
+    </div>
+
+    <button type="submit" class="btn btn-ok">Enregistrer comme payée</button>
+  </form>
+</section>
+
+<section class="stack-list" style="margin-bottom:14px;">
+  <form method="get" action="/admin/commandes" class="search-row">
+    <input type="hidden" name="statut" value="{{ status_filter }}">
+    <div class="search-wrap">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7"/>
+        <path d="m20 20-3.5-3.5"/>
+      </svg>
+      <input type="search" name="q" value="{{ search }}" class="input" placeholder="Rechercher par numéro (CMD-0001), nom ou téléphone...">
+    </div>
+    <button type="submit" class="btn btn-secondary">Chercher</button>
+  </form>
+
+  <div class="chips-scroll">
+    {% set tabs = [('all', 'Toutes'), ('pending', 'En attente'), ('paid', 'Payées'), ('cancelled', 'Annulées'), ('expired', 'Expirées')] %}
+    {% for key, label in tabs %}
+    <a href="/admin/commandes?statut={{ key }}{% if search %}&q={{ search | urlencode }}{% endif %}"
+       class="chip {% if status_filter == key %}active{% endif %}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="stack-list">
+  {% if orders %}
+    {% for o in orders %}
+    <article class="card stack-list">
+      <div class="row-between">
+        <div>
+          {% if o.status == 'paid' %}
+            <span class="badge badge-ok">{{ o.status | status_fr }}</span>
+          {% elif o.status == 'pending' %}
+            <span class="badge badge-warn">{{ o.status | status_fr }}</span>
+          {% else %}
+            <span class="badge badge-err">{{ o.status | status_fr }}</span>
+          {% endif %}
+          <strong style="margin-left:6px;">{{ o.order_code }}</strong>
+          <span style="margin-left:6px; font-weight:600;">{{ o.customer_name }}</span>
+          <div class="perfume-meta">
+            {{ o.customer_phone or "Sans téléphone" }} &middot; {{ o.created_at | dt_fr }} &middot; {{ o.total_bottles }} flacon(s)
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <strong style="font-family:var(--font-serif); font-size:1.25rem;">{{ o.total_selling_cents | euros }}</strong>
+          <div class="perfume-meta">Marge : {{ (o.total_selling_cents - o.total_buying_cents) | euros }}</div>
+        </div>
+      </div>
+
+      <div style="font-size:0.9rem; color:var(--ink-muted);">
+        {% for it in o["items"] %}
+          {{ it.quantity }}x {{ it.perfume_name }}{% if not loop.last %}, {% endif %}
+        {% endfor %}
+      </div>
+
+      <div class="action-row">
+        <a href="/admin/commandes/{{ o.id }}" class="btn btn-secondary btn-sm">Gérer / Modifier les prix</a>
+        {% if o.whatsapp_url %}
+        <a href="{{ o.whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-soft btn-sm">WhatsApp</a>
+        {% endif %}
+        {% if o.status == 'pending' %}
+        <form method="post" action="/admin/commandes/{{ o.id }}/confirmer" style="margin:0;">
+          <input type="hidden" name="next" value="/admin/commandes">
+          <button type="submit" class="btn btn-ok btn-sm">Confirmer paiement</button>
+        </form>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  {% else %}
+    <div class="card" style="text-align:center; color:var(--ink-muted);">Aucune commande trouvée.</div>
+  {% endif %}
+</section>
+{% endblock %}

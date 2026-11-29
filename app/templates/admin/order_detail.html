@@ -1,0 +1,128 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_title %}{{ order.order_code }}{% endblock %}
+
+{% block admin_content %}
+<div class="row-between" style="margin-bottom:14px;">
+  <a href="/admin/commandes" class="btn btn-secondary btn-sm">Retour aux commandes</a>
+  {% if order.status == 'paid' %}
+    <span class="badge badge-ok">{{ order.status | status_fr }}</span>
+  {% elif order.status == 'pending' %}
+    <span class="badge badge-warn">{{ order.status | status_fr }}</span>
+  {% else %}
+    <span class="badge badge-err">{{ order.status | status_fr }}</span>
+  {% endif %}
+</div>
+
+<section class="card stack-list" style="margin-bottom:16px;">
+  <div class="row-between">
+    <div>
+      <h1 style="margin:0; font-family:var(--font-serif); font-size:1.7rem;">{{ order.order_code }}</h1>
+      <div style="font-weight:600; margin-top:4px;">{{ order.customer_name }}</div>
+      <div class="perfume-meta">
+        {{ order.customer_phone or "Sans téléphone" }} &middot; Créée le {{ order.created_at | dt_fr }}
+      </div>
+      {% if order.expires_at and order.status == 'pending' %}
+      <div class="perfume-meta">Expiration automatique : {{ order.expires_at | dt_fr }}</div>
+      {% endif %}
+      {% if order.confirmed_at %}
+      <div class="perfume-meta">Confirmée le : {{ order.confirmed_at | dt_fr }}</div>
+      {% endif %}
+    </div>
+
+    <div class="action-row">
+      {% if order.whatsapp_url %}
+      <a href="{{ order.whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-soft btn-sm">Contacter sur WhatsApp</a>
+      {% endif %}
+      {% if order.tel_href %}
+      <a href="{{ order.tel_href }}" class="btn btn-secondary btn-sm">Appeler</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if order.customer_note %}
+  <div style="padding:10px 12px; background:var(--surface-alt); border-radius:10px; font-size:0.9rem;">
+    <strong>Note :</strong> {{ order.customer_note }}
+  </div>
+  {% endif %}
+</section>
+
+<section class="card stack-list">
+  <h2 class="section-title" style="margin:0; font-size:1.2rem;">Prix de vente et articles</h2>
+
+  <form method="post" action="/admin/commandes/{{ order.id }}/prix" class="stack-list">
+    <div class="uniform-price-bar">
+      <label for="uniform-price-input" style="font-size:0.86rem; font-weight:600;">
+        Même prix unitaire pour tous (€) :
+      </label>
+      <input type="number" step="0.01" min="0" id="uniform-price-input" class="input price-input-sm" placeholder="Ex : 50">
+      <button type="button" class="btn btn-soft btn-sm" id="apply-uniform-price-btn">Appliquer</button>
+    </div>
+
+    <div class="stack-list">
+      {% for it in items %}
+      <div class="row-between" style="padding:12px; background:var(--surface-alt); border-radius:10px;">
+        <div>
+          <strong>{{ it.quantity }}x {{ it.perfume_name }}</strong>
+          <div class="perfume-meta">
+            {{ it.brand }} &middot; {{ it.volume_ml }} ml &middot; Coût d'achat : {{ it.unit_buying_cents | euros }} / u
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <label for="item_price_{{ it.id }}" style="font-size:0.84rem; color:var(--ink-muted);">Vente / u :</label>
+          <input
+            type="number"
+            step="0.01"
+            min="0"
+            id="item_price_{{ it.id }}"
+            name="item_price_{{ it.id }}"
+            value="{{ it.unit_selling_cents | euros_input }}"
+            data-qty="{{ it.quantity }}"
+            class="input price-input-sm item-selling-input"
+            required
+          >
+          <span style="font-weight:600;">€</span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="row-between" style="padding:10px 4px; border-top:1px solid var(--border);">
+      <div>
+        <div style="font-size:0.85rem; color:var(--ink-muted);">Coût d'achat total : {{ order.total_buying_cents | euros }}</div>
+        <div style="font-size:0.85rem; color:var(--ok-text); font-weight:600;">
+          Bénéfice estimé : <span id="order-live-profit" data-buying-cents="{{ order.total_buying_cents }}">{{ (order.total_selling_cents - order.total_buying_cents) | euros }}</span>
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:0.82rem; color:var(--ink-muted);">Total vente</div>
+        <strong id="order-live-total" style="font-family:var(--font-serif); font-size:1.45rem;">
+          {{ order.total_selling_cents | euros }}
+        </strong>
+      </div>
+    </div>
+
+    <div class="action-row">
+      {% if order.status in ('pending', 'expired') %}
+      <button
+        type="submit"
+        formaction="/admin/commandes/{{ order.id }}/confirmer"
+        class="btn btn-ok"
+      >
+        Enregistrer les prix et confirmer le paiement
+      </button>
+      {% endif %}
+      <button type="submit" class="btn btn-secondary">
+        Enregistrer uniquement les prix
+      </button>
+    </div>
+  </form>
+
+  {% if order.status in ('pending', 'paid') %}
+  <form method="post" action="/admin/commandes/{{ order.id }}/annuler" style="margin-top:4px;">
+    <button type="submit" class="btn btn-danger btn-sm">
+      {% if order.status == 'paid' %}Annuler la vente (remet en stock){% else %}Annuler la réservation{% endif %}
+    </button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

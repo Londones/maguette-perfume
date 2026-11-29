@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Confirmation {{ order.order_code }} — Chez Maguette{% endblock %}
+
+{% block body %}
+<header class="site-header">
+  <div class="container header-inner">
+    <div class="brand-lockup">
+      <span class="brand-title">Chez Maguette</span>
+      <span class="brand-sub">Validation rapide de commande</span>
+    </div>
+    <a href="/admin/commandes/{{ order.id }}" class="btn btn-secondary btn-sm">Ouvrir dans l'admin</a>
+  </div>
+</header>
+
+<main class="page-narrow">
+  <div class="card stack-list">
+    <div class="row-between">
+      <div>
+        <h1 style="margin:0; font-family:var(--font-serif); font-size:1.65rem;">{{ order.order_code }}</h1>
+        <p style="margin:4px 0 0; color:var(--ink-muted); font-size:0.92rem;">
+          Client : <strong>{{ order.customer_name }}</strong>
+          {% if order.customer_phone %} &middot; {{ order.customer_phone }}{% endif %}
+        </p>
+      </div>
+      {% if order.status == 'paid' %}
+        <span class="badge badge-ok">{{ order.status | status_fr }}</span>
+      {% elif order.status == 'pending' %}
+        <span class="badge badge-warn">{{ order.status | status_fr }}</span>
+      {% else %}
+        <span class="badge badge-err">{{ order.status | status_fr }}</span>
+      {% endif %}
+    </div>
+
+    {% if message %}
+    <div class="notice-box notice-ok">{{ message }}</div>
+    {% endif %}
+    {% if error %}
+    <div class="notice-box notice-err">{{ error }}</div>
+    {% endif %}
+
+    {% if order.customer_note %}
+    <div style="font-size:0.9rem; color:var(--ink-muted);">
+      <strong>Note :</strong> {{ order.customer_note }}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/confirmer/{{ order.id }}/{{ token }}" class="stack-list">
+      <div class="uniform-price-bar">
+        <label for="uniform-price-input" style="font-size:0.86rem; font-weight:600;">
+          Même prix unitaire pour tous (€) :
+        </label>
+        <input type="number" step="0.01" min="0" id="uniform-price-input" class="input price-input-sm" placeholder="Ex : 50">
+        <button type="button" class="btn btn-soft btn-sm" id="apply-uniform-price-btn">Appliquer</button>
+      </div>
+
+      <div class="stack-list">
+        {% for it in items %}
+        <div class="row-between" style="padding:10px 12px; background:var(--surface-alt); border-radius:10px;">
+          <div>
+            <strong>{{ it.quantity }}x {{ it.perfume_name }}</strong>
+            <div class="perfume-meta">{{ it.brand }} &middot; Achat : {{ it.unit_buying_cents | euros }}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <label for="item_price_{{ it.id }}" class="sr-only">Prix de vente (€)</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              id="item_price_{{ it.id }}"
+              name="item_price_{{ it.id }}"
+              value="{{ it.unit_selling_cents | euros_input }}"
+              data-qty="{{ it.quantity }}"
+              class="input price-input-sm item-selling-input"
+              required
+            >
+            <span style="font-weight:600;">€</span>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="row-between" style="padding:8px 4px; border-top:1px solid var(--border);">
+        <span style="font-weight:600;">Total de la commande</span>
+        <strong id="order-live-total" style="font-family:var(--font-serif); font-size:1.35rem;">
+          {{ order.total_selling_cents | euros }}
+        </strong>
+      </div>
+
+      {% if order.status in ('pending', 'expired') %}
+      <div class="grid-2">
+        <button type="submit" name="action" value="confirm" class="btn btn-ok btn-block">
+          Confirmer le paiement
+        </button>
+        <button type="submit" name="action" value="cancel" class="btn btn-danger btn-block">
+          Annuler la commande
+        </button>
+      </div>
+      {% endif %}
+    </form>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/admin.js?v=1"></script>
+{% endblock %}

@@ -1,0 +1,14 @@
+services:
+  web:
+    build: .
+    container_name: maguette-perfume
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - maguette_data:/data
+
+volumes:
+  maguette_data:

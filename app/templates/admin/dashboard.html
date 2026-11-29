@@ -1,0 +1,112 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_title %}Tableau de bord{% endblock %}
+
+{% block admin_content %}
+<section class="kpi-grid" aria-label="Indicateurs clés">
+  <div class="kpi-card">
+    <div class="kpi-label">Chiffre d'affaires</div>
+    <div class="kpi-value">{{ stats.revenue_cents | euros }}</div>
+    <div class="kpi-sub">{{ stats.paid_count }} vente(s) confirmée(s)</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Bénéfice net</div>
+    <div class="kpi-value">{{ stats.profit_cents | euros }}</div>
+    <div class="kpi-sub">Coût d'achat : {{ stats.cost_cents | euros }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Commandes en attente</div>
+    <div class="kpi-value">{{ stats.pending_count }}</div>
+    <div class="kpi-sub">{{ stats.reserved_bottles }} flacon(s) réservé(s)</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Stock disponible</div>
+    <div class="kpi-value">{{ stats.available_bottles }}</div>
+    <div class="kpi-sub">
+      {{ stats.physical_bottles }} en stock ({{ stats.stock_cost_cents | euros }} achat)
+    </div>
+  </div>
+</section>
+
+<section class="card stack-list" style="margin-bottom:20px;" id="push-card" data-vapid-key="{{ vapid_public_key }}">
+  <div class="row-between">
+    <div>
+      <h2 class="section-title" style="margin-bottom:2px; font-size:1.15rem;">Alertes sur téléphone</h2>
+      <p style="margin:0; font-size:0.88rem; color:var(--ink-muted);" id="push-status-text">
+        Recevez une notification gratuite dès qu'un client réserve un parfum
+        ({{ push_count }} appareil(s) abonné(s)).
+      </p>
+    </div>
+    <div class="action-row">
+      <button type="button" class="btn btn-primary btn-sm" id="enable-push-btn">Activer les alertes</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="test-push-btn">Envoyer un test</button>
+    </div>
+  </div>
+</section>
+
+<section class="stack-list">
+  <div class="row-between">
+    <h2 class="section-title" style="margin:0;">Réservations en attente</h2>
+    <a href="/admin/commandes" class="btn btn-secondary btn-sm">Toutes les commandes</a>
+  </div>
+
+  {% if pending_orders %}
+    {% for o in pending_orders %}
+    <article class="card stack-list">
+      <div class="row-between">
+        <div>
+          <span class="badge badge-warn">En attente</span>
+          <strong style="margin-left:6px; font-size:1.05rem;">{{ o.order_code }}</strong>
+          <div style="font-weight:600; margin-top:4px;">{{ o.customer_name }}</div>
+          <div class="perfume-meta">
+            {{ o.customer_phone or "Sans téléphone" }} &middot; Reçue le {{ o.created_at | dt_fr }}
+          </div>
+          {% if o.expires_at %}
+          <div class="perfume-meta">Expire le {{ o.expires_at | dt_fr }}</div>
+          {% endif %}
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:0.78rem; color:var(--ink-muted);">Estimation par défaut</div>
+          <strong style="font-family:var(--font-serif); font-size:1.3rem;">{{ o.total_selling_cents | euros }}</strong>
+        </div>
+      </div>
+
+      <div style="padding:10px 12px; background:var(--surface-alt); border-radius:10px; font-size:0.92rem;">
+        {% for it in o["items"] %}
+        <div class="row-between" style="padding:2px 0;">
+          <span>{{ it.quantity }}x {{ it.perfume_name }} ({{ it.brand }})</span>
+          <span>{{ it.unit_selling_cents | euros }} / u</span>
+        </div>
+        {% endfor %}
+        {% if o.customer_note %}
+        <div style="margin-top:6px; padding-top:6px; border-top:1px solid var(--border); color:var(--ink-muted); font-size:0.86rem;">
+          Note : {{ o.customer_note }}
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="action-row">
+        {% if o.whatsapp_url %}
+        <a href="{{ o.whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-soft btn-sm">Contacter sur WhatsApp</a>
+        {% endif %}
+        {% if o.tel_href %}
+        <a href="{{ o.tel_href }}" class="btn btn-secondary btn-sm">Appeler</a>
+        {% endif %}
+        <a href="/admin/commandes/{{ o.id }}" class="btn btn-secondary btn-sm">Ajuster prix / Détails</a>
+        <form method="post" action="/admin/commandes/{{ o.id }}/confirmer" style="margin:0;">
+          <input type="hidden" name="next" value="/admin">
+          <button type="submit" class="btn btn-ok btn-sm">Confirmer paiement</button>
+        </form>
+        <form method="post" action="/admin/commandes/{{ o.id }}/annuler" style="margin:0;">
+          <input type="hidden" name="next" value="/admin">
+          <button type="submit" class="btn btn-danger btn-sm">Annuler</button>
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  {% else %}
+    <div class="card" style="color:var(--ink-muted); text-align:center;">
+      Aucune réservation en attente pour le moment.
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

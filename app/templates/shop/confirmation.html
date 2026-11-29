@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Réservation {{ order.order_code }} — Chez Maguette{% endblock %}
+
+{% block body %}
+<header class="site-header">
+  <div class="container header-inner">
+    <a href="/" class="brand-lockup" style="text-decoration:none;">
+      <span class="brand-title">Chez Maguette</span>
+      <span class="brand-sub">Parfums disponibles</span>
+    </a>
+    <a href="/" class="btn btn-secondary btn-sm">Retour à la boutique</a>
+  </div>
+</header>
+
+<main class="page-narrow">
+  <div class="card stack-list">
+    <div class="row-between">
+      <div>
+        <span class="badge badge-plum">Réservation enregistrée</span>
+        <h1 style="margin:8px 0 4px; font-family:var(--font-serif); font-size:1.7rem;">
+          Commande {{ order.order_code }}
+        </h1>
+        <p style="margin:0; color:var(--ink-muted); font-size:0.92rem;">
+          Enregistrée pour <strong>{{ order.customer_name }}</strong> ({{ order.customer_phone }})
+        </p>
+      </div>
+    </div>
+
+    <div class="notice-box">
+      <strong>Vos parfums sont réservés pendant {{ reservation_hours }} heures.</strong>
+      Maguette a été prévenue et vous recontactera pour convenir du tarif et du rendez-vous en main propre.
+      Passé {{ reservation_hours }} heures sans confirmation de paiement, la réservation expire automatiquement.
+    </div>
+
+    <div>
+      <h2 class="section-title" style="font-size:1.15rem;">Articles réservés</h2>
+      <div class="stack-list">
+        {% for it in items %}
+        <div class="row-between" style="padding:10px 12px; background:var(--surface-alt); border-radius:10px;">
+          <div>
+            <strong>{{ it.quantity }}x {{ it.perfume_name }}</strong>
+            <div class="perfume-meta">{{ it.brand }} &middot; {{ it.volume_ml }} ml</div>
+          </div>
+          <span class="badge badge-ok">Réservé</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    {% if order.customer_note %}
+    <div style="font-size:0.9rem; color:var(--ink-muted);">
+      <strong>Votre note :</strong> {{ order.customer_note }}
+    </div>
+    {% endif %}
+
+    <div class="stack-list" style="margin-top:6px;">
+      {% if buyer_whatsapp_url %}
+      <a href="{{ buyer_whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-primary btn-block">
+        Envoyer ma réservation sur WhatsApp à Maguette
+      </a>
+      {% endif %}
+      <a href="/" class="btn btn-secondary btn-block">Revenir au catalogue</a>
+    </div>
+  </div>
+</main>
+<script>
+  try { localStorage.removeItem("maguette_cart_v1"); } catch (e) {}
+</script>
+{% endblock %}
