@@ -15,6 +15,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/bleu-de-chanel-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 15900,
         "stock_quantity": 2,
     },
     {
@@ -28,6 +29,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/alien-mugler-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 14200,
         "stock_quantity": 2,
     },
     {
@@ -41,6 +43,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/chance-chanel-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 16500,
         "stock_quantity": 2,
     },
     {
@@ -54,6 +57,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/miss-dior-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 16800,
         "stock_quantity": 1,
     },
     {
@@ -67,6 +71,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/si-armani-edp.jpg",
         "buying_price_cents": 2800,
         "selling_price_cents": 5600,
+        "retail_price_cents": 14500,
         "stock_quantity": 3,
     },
     {
@@ -80,6 +85,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/miss-dior-blooming-bouquet.jpg",
         "buying_price_cents": 2800,
         "selling_price_cents": 5600,
+        "retail_price_cents": 14500,
         "stock_quantity": 2,
     },
     {
@@ -93,6 +99,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/coco-mademoiselle-intense.jpg",
         "buying_price_cents": 2200,
         "selling_price_cents": 4400,
+        "retail_price_cents": 17900,
         "stock_quantity": 0,
     },
     {
@@ -106,6 +113,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/chanel-n5-edp.jpg",
         "buying_price_cents": 3200,
         "selling_price_cents": 6400,
+        "retail_price_cents": 17900,
         "stock_quantity": 0,
     },
     {
@@ -119,6 +127,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/burberry-her-edp.jpg",
         "buying_price_cents": 2800,
         "selling_price_cents": 5600,
+        "retail_price_cents": 16300,
         "stock_quantity": 1,
     },
     {
@@ -132,6 +141,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/gucci-flora-gorgeous-gardenia.jpg",
         "buying_price_cents": 3200,
         "selling_price_cents": 6400,
+        "retail_price_cents": 15500,
         "stock_quantity": 2,
     },
     {
@@ -145,6 +155,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/dior-sauvage-elixir.jpg",
         "buying_price_cents": 3200,
         "selling_price_cents": 6400,
+        "retail_price_cents": 22500,
         "stock_quantity": 2,
     },
     {
@@ -158,6 +169,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/joy-dior-edp.jpg",
         "buying_price_cents": 3200,
         "selling_price_cents": 6400,
+        "retail_price_cents": 12000,
         "stock_quantity": 2,
     },
     {
@@ -171,6 +183,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/ysl-myslf-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 15500,
         "stock_quantity": 2,
     },
     {
@@ -184,6 +197,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/burberry-hero-edp.jpg",
         "buying_price_cents": 2800,
         "selling_price_cents": 5600,
+        "retail_price_cents": 16200,
         "stock_quantity": 2,
     },
     {
@@ -197,6 +211,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/terre-dhermes-edt.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 14900,
         "stock_quantity": 2,
     },
     {
@@ -210,6 +225,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/la-petite-robe-noire-absolue.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 12900,
         "stock_quantity": 1,
     },
     {
@@ -223,6 +239,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/linterdit-givenchy-edp.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 13900,
         "stock_quantity": 2,
     },
     {
@@ -236,6 +253,7 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/lv-fleur-du-desert.jpg",
         "buying_price_cents": 3500,
         "selling_price_cents": 7000,
+        "retail_price_cents": 39000,
         "stock_quantity": 0,
     },
     {
@@ -249,11 +267,13 @@ INITIAL_PERFUMES = [
         "image_url": "/static/images/perfumes/la-petite-robe-noire-intense.jpg",
         "buying_price_cents": 2500,
         "selling_price_cents": 5000,
+        "retail_price_cents": 13000,
         "stock_quantity": 1,
     },
 ]
 
 MIGRATION_HISTORICAL_V2 = "001_split_historical_orders_v2"
+MIGRATION_RETAIL_PRICES = "002_add_retail_price_cents"
 
 # Two historical confirmed orders before the website launched (11 bottles total)
 HISTORICAL_ORDERS = [
@@ -352,8 +372,8 @@ def seed_initial_data() -> None:
                 INSERT INTO perfumes (
                     slug, name, brand, concentration, volume_ml, gender,
                     description, image_url, buying_price_cents, selling_price_cents,
-                    stock_quantity, reserved_quantity, active, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+                    retail_price_cents, stock_quantity, reserved_quantity, active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
                 """,
                 (
                     p["slug"],
@@ -366,6 +386,7 @@ def seed_initial_data() -> None:
                     p["image_url"],
                     p["buying_price_cents"],
                     p["selling_price_cents"],
+                    p["retail_price_cents"],
                     p["stock_quantity"],
                     now_str,
                     now_str,
@@ -376,4 +397,8 @@ def seed_initial_data() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
             (MIGRATION_HISTORICAL_V2, now_str),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+            (MIGRATION_RETAIL_PRICES, now_str),
         )

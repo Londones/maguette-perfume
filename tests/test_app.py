@@ -95,6 +95,9 @@ def test_seed_inventory_and_historical_sales(client: TestClient) -> None:
     assert len(analytics["stock_by_brand"]) > 0
     assert len(analytics["top_sold"]) > 0
     assert analytics["margin_pct"] == 44.4
+    assert stats["avg_catalog_discount_pct"] > 50
+    assert stats["avg_sold_discount_pct"] > 50
+    assert stats["total_customer_savings_cents"] > 0
 
 
 def test_public_storefront_hides_prices_and_has_no_emojis(client: TestClient) -> None:
@@ -112,6 +115,7 @@ def test_public_storefront_hides_prices_and_has_no_emojis(client: TestClient) ->
     for p in items:
         assert "buying_price_cents" not in p
         assert "selling_price_cents" not in p
+        assert "retail_price_cents" not in p
         assert "available_quantity" in p
 
 
@@ -507,3 +511,43 @@ def test_shop_admin_button_and_whatsapp_copy(client: TestClient) -> None:
     decoded = urllib.parse.unquote(wa_url)
     assert "CMD-" not in decoded
     assert "Comment voulez-vous qu'on s'organise pour récupérer votre commande ?" in decoded
+
+
+def test_retail_price_migration_and_admin_crud(client: TestClient) -> None:
+    # Simulate an existing DB before retail_price_cents was populated
+    with write_tx() as conn:
+        conn.execute("UPDATE perfumes SET retail_price_cents = 0")
+        conn.execute("DELETE FROM schema_migrations WHERE id = '002_add_retail_price_cents'")
+
+    assert get_dashboard_stats()["avg_catalog_discount_pct"] == 0.0
+
+    # Migration populates all 19 perfumes idempotently
+    run_migrations()
+    run_migrations()
+    stats = get_dashboard_stats()
+    assert stats["avg_catalog_discount_pct"] > 50
+    assert stats["total_customer_savings_cents"] > 0
+
+    _login_admin(client)
+    create_resp = client.post(
+        "/admin/parfums/nouveau",
+        data={
+            "name": "Black Opium",
+            "brand": "Yves Saint Laurent",
+            "concentration": "Eau de Parfum",
+            "volume_ml": "90",
+            "gender": "femme",
+            "buying_price_euros": "30",
+            "selling_price_euros": "60",
+            "retail_price_euros": "150",
+            "stock_quantity": "2",
+            "description": "Café noir et vanille.",
+            "active": "on",
+        },
+        follow_redirects=False,
+    )
+    assert create_resp.status_code == 303
+    created = next(p for p in list_admin_perfumes() if p["name"] == "Black Opium")
+    assert created["retail_price_cents"] == 15000
+    assert created["discount_pct"] == 60.0
+    assert created["savings_cents"] == 9000

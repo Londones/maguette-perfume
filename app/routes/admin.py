@@ -480,6 +480,7 @@ def admin_new_perfume_page(request: Request) -> HTMLResponse:
                 "image_url": "",
                 "buying_price_cents": 2500,
                 "selling_price_cents": 5000,
+                "retail_price_cents": 0,
                 "stock_quantity": 1,
                 "reserved_quantity": 0,
                 "active": 1,
@@ -518,6 +519,8 @@ async def admin_create_perfume_submit(request: Request) -> Any:
         buy_cents = _parse_euro_to_cents(str(form.get("buying_price_euros", "")), "Prix d'achat")
         sell_raw = str(form.get("selling_price_euros", "")).strip()
         sell_cents = _parse_euro_to_cents(sell_raw, "Prix de vente") if sell_raw else buy_cents * 2
+        retail_raw = str(form.get("retail_price_euros", "")).strip()
+        retail_cents = _parse_euro_to_cents(retail_raw, "Prix boutique habituel") if retail_raw else 0
         volume_ml = max(1, int(raw_data["volume_ml"]))
         stock_qty = max(0, int(raw_data["stock_quantity"]))
 
@@ -531,6 +534,7 @@ async def admin_create_perfume_submit(request: Request) -> Any:
                 "stock_quantity": stock_qty,
                 "buying_price_cents": buy_cents,
                 "selling_price_cents": sell_cents,
+                "retail_price_cents": retail_cents,
                 "image_url": image_url,
             }
         )
@@ -549,6 +553,7 @@ async def admin_create_perfume_submit(request: Request) -> Any:
                     **raw_data,
                     "buying_price_cents": 0,
                     "selling_price_cents": 0,
+                    "retail_price_cents": 0,
                     "reserved_quantity": 0,
                 },
                 "brands": list_all_brands(),
@@ -603,6 +608,8 @@ async def admin_update_perfume_submit(request: Request, perfume_id: int) -> Any:
         buy_cents = _parse_euro_to_cents(str(form.get("buying_price_euros", "")), "Prix d'achat")
         sell_raw = str(form.get("selling_price_euros", "")).strip()
         sell_cents = _parse_euro_to_cents(sell_raw, "Prix de vente") if sell_raw else buy_cents * 2
+        retail_raw = str(form.get("retail_price_euros", "")).strip()
+        retail_cents = _parse_euro_to_cents(retail_raw, "Prix boutique habituel") if retail_raw else 0
         volume_ml = max(1, int(str(form.get("volume_ml", "100")).strip()))
         stock_qty = max(0, int(str(form.get("stock_quantity", "0")).strip()))
 
@@ -621,6 +628,7 @@ async def admin_update_perfume_submit(request: Request, perfume_id: int) -> Any:
                 "image_url": image_url,
                 "buying_price_cents": buy_cents,
                 "selling_price_cents": sell_cents,
+                "retail_price_cents": retail_cents,
                 "stock_quantity": stock_qty,
                 "active": form.get("active") == "on",
             },

@@ -65,6 +65,9 @@
           <strong>{{ it.quantity }}x {{ it.perfume_name }}</strong>
           <div class="perfume-meta">
             {{ it.brand }} &middot; {{ it.volume_ml }} ml &middot; Coût d'achat : {{ it.unit_buying_cents | euros }} / u
+            {% if it.retail_price_cents and it.retail_price_cents > 0 %}
+              &middot; Boutique : {{ it.retail_price_cents | euros }} / u
+            {% endif %}
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">

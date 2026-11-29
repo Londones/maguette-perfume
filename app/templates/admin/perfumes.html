@@ -71,6 +71,12 @@
             <div class="perfume-meta">
               Achat : <strong>{{ p.buying_price_cents | euros }}</strong> &middot;
               Vente conseillée : <strong>{{ p.selling_price_cents | euros }}</strong>
+              {% if p.retail_price_cents > 0 %}
+                &middot; Boutique : <strong>{{ p.retail_price_cents | euros }}</strong>
+                {% if p.discount_pct is not none %}
+                  <span class="badge badge-ok" style="margin-left:4px;">-{{ ('%.0f' % p.discount_pct) }} %</span>
+                {% endif %}
+              {% endif %}
             </div>
           </div>
         </div>

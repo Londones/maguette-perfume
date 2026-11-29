@@ -31,6 +31,24 @@
   </div>
 </section>
 
+<section class="card notice-plum" style="margin-bottom:20px;">
+  <div class="row-between">
+    <div>
+      <div style="font-weight:600; font-size:0.95rem;">Positionnement prix vs boutique</div>
+      <div style="font-size:0.88rem; margin-top:2px;">
+        Vos prix conseillés sont en moyenne
+        <strong>{{ ('%.1f' % stats.avg_catalog_discount_pct).replace('.', ',') }} % moins chers</strong>
+        que le prix boutique habituel.
+        {% if stats.total_customer_savings_cents > 0 %}
+        Sur les ventes réalisées : <strong>-{{ ('%.1f' % stats.avg_sold_discount_pct).replace('.', ',') }} %</strong>
+        ({{ stats.total_customer_savings_cents | euros }} économisés par les clients).
+        {% endif %}
+      </div>
+    </div>
+    <span class="badge badge-ok">-{{ ('%.0f' % stats.avg_catalog_discount_pct) }} % catalogue</span>
+  </div>
+</section>
+
 <section class="stack-list" style="margin-bottom:20px;" aria-label="Vue d'ensemble graphique">
   <div class="row-between">
     <h2 class="section-title" style="margin:0;">Vue d'ensemble</h2>

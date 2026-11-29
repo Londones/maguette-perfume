@@ -87,6 +87,20 @@
       </div>
     </div>
 
+    <div class="field">
+      <label for="retail_price_euros">Prix boutique habituel (€, référence interne)</label>
+      <input
+        type="number"
+        step="0.01"
+        min="0"
+        id="retail_price_euros"
+        name="retail_price_euros"
+        class="input"
+        value="{{ (perfume.retail_price_cents or 0) | euros_input }}"
+        placeholder="Ex : 159"
+      >
+    </div>
+
     <div class="grid-2">
       <div class="field">
         <label for="stock_quantity">Stock physique total *</label>

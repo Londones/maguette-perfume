@@ -105,6 +105,7 @@ def init_db() -> None:
                 image_url TEXT NOT NULL DEFAULT '',
                 buying_price_cents INTEGER NOT NULL DEFAULT 0,
                 selling_price_cents INTEGER NOT NULL DEFAULT 0,
+                retail_price_cents INTEGER NOT NULL DEFAULT 0,
                 stock_quantity INTEGER NOT NULL DEFAULT 0,
                 reserved_quantity INTEGER NOT NULL DEFAULT 0,
                 active INTEGER NOT NULL DEFAULT 1,
@@ -168,6 +169,14 @@ def init_db() -> None:
 def _perfume_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["available_quantity"] = max(0, int(d["stock_quantity"]) - int(d["reserved_quantity"]))
+    retail = int(d.get("retail_price_cents") or 0)
+    sell = int(d.get("selling_price_cents") or 0)
+    if retail > 0 and sell > 0:
+        d["discount_pct"] = round((1.0 - (sell / retail)) * 100.0, 1)
+        d["savings_cents"] = max(0, retail - sell)
+    else:
+        d["discount_pct"] = None
+        d["savings_cents"] = 0
     return d
 
 
@@ -343,8 +352,8 @@ def create_perfume(data: dict[str, Any]) -> int:
             INSERT INTO perfumes (
                 slug, name, brand, concentration, volume_ml, gender,
                 description, image_url, buying_price_cents, selling_price_cents,
-                stock_quantity, reserved_quantity, active, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                retail_price_cents, stock_quantity, reserved_quantity, active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
             (
                 slug,
@@ -357,6 +366,7 @@ def create_perfume(data: dict[str, Any]) -> int:
                 data["image_url"].strip(),
                 int(data["buying_price_cents"]),
                 int(data["selling_price_cents"]),
+                int(data.get("retail_price_cents", 0)),
                 int(data["stock_quantity"]),
                 1 if data.get("active", True) else 0,
                 now_str,
@@ -390,6 +400,7 @@ def update_perfume(perfume_id: int, data: dict[str, Any]) -> None:
                 image_url = ?,
                 buying_price_cents = ?,
                 selling_price_cents = ?,
+                retail_price_cents = ?,
                 stock_quantity = ?,
                 active = ?,
                 updated_at = ?
@@ -405,6 +416,7 @@ def update_perfume(perfume_id: int, data: dict[str, Any]) -> None:
                 data["image_url"].strip(),
                 int(data["buying_price_cents"]),
                 int(data["selling_price_cents"]),
+                int(data.get("retail_price_cents", 0)),
                 new_stock,
                 1 if data.get("active", True) else 0,
                 now_str,
@@ -833,7 +845,13 @@ def get_order_by_id(order_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]
         if row is None:
             return None
         items = conn.execute(
-            "SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC",
+            """
+            SELECT oi.*, COALESCE(p.retail_price_cents, 0) AS retail_price_cents
+            FROM order_items oi
+            LEFT JOIN perfumes p ON p.id = oi.perfume_id
+            WHERE oi.order_id = ?
+            ORDER BY oi.id ASC
+            """,
             (order_id,),
         ).fetchall()
         return dict(row), [dict(it) for it in items]
@@ -918,8 +936,41 @@ def get_dashboard_stats() -> dict[str, Any]:
             """
         ).fetchone()
 
+        catalog_discounts = conn.execute(
+            """
+            SELECT
+                AVG((1.0 - (CAST(selling_price_cents AS REAL) / retail_price_cents)) * 100.0) AS avg_disc
+            FROM perfumes
+            WHERE active = 1 AND retail_price_cents > 0 AND selling_price_cents > 0
+            """
+        ).fetchone()
+        sold_comparison = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(oi.quantity * p.retail_price_cents), 0) AS sold_retail_cents,
+                COALESCE(SUM(oi.quantity * oi.unit_selling_cents), 0) AS sold_actual_cents,
+                COALESCE(SUM(oi.quantity * MAX(0, p.retail_price_cents - oi.unit_selling_cents)), 0) AS total_savings_cents
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            JOIN perfumes p ON p.id = oi.perfume_id
+            WHERE o.status = 'paid' AND p.retail_price_cents > 0
+            """
+        ).fetchone()
+
         rev = int(paid["revenue_cents"])
         cost = int(paid["cost_cents"])
+        sold_retail = int(sold_comparison["sold_retail_cents"])
+        sold_actual = int(sold_comparison["sold_actual_cents"])
+        avg_sold_disc = (
+            round((1.0 - (sold_actual / sold_retail)) * 100.0, 1)
+            if sold_retail > 0
+            else 0.0
+        )
+        avg_cat_disc = (
+            round(float(catalog_discounts["avg_disc"]), 1)
+            if catalog_discounts["avg_disc"] is not None
+            else 0.0
+        )
         return {
             "revenue_cents": rev,
             "cost_cents": cost,
@@ -934,6 +985,9 @@ def get_dashboard_stats() -> dict[str, Any]:
             "stock_retail_cents": int(stock["stock_retail_cents"]),
             "out_of_stock_count": int(stock["out_of_stock_count"] or 0),
             "total_perfumes": int(stock["total_perfumes"]),
+            "avg_catalog_discount_pct": avg_cat_disc,
+            "avg_sold_discount_pct": avg_sold_disc,
+            "total_customer_savings_cents": int(sold_comparison["total_savings_cents"]),
         }
 
 
