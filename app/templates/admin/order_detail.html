@@ -106,6 +106,14 @@
         {% if pay.note %}
         <span class="perfume-meta" style="margin-left:6px;">&middot; {{ pay.note }}</span>
         {% endif %}
+        {% if pay["items"] %}
+        <div class="perfume-meta" style="margin-top:2px;">
+          Parfums :
+          {% for pi in pay["items"] %}
+            {{ pi.quantity }}x {{ pi.perfume_name }}{% if not loop.last %}, {% endif %}
+          {% endfor %}
+        </div>
+        {% endif %}
         <div class="perfume-meta">{{ pay.paid_at | dt_fr }}</div>
       </div>
       {% if order.status != 'cancelled' %}
@@ -123,9 +131,49 @@
   {% if order.status in ('pending', 'partial', 'expired') and order.remaining_cents > 0 %}
   <form method="post" action="/admin/commandes/{{ order.id }}/paiements" class="form-stack" style="padding-top:10px; border-top:1px solid var(--border);">
     <div style="font-weight:600; font-size:0.95rem;">Enregistrer un encaissement (partiel ou complet)</div>
+
+    {% set unpaid_items = [] %}
+    {% for it in items %}
+      {% if (it.quantity - it.paid_quantity) > 0 %}
+        {% set _ = unpaid_items.append(it) %}
+      {% endif %}
+    {% endfor %}
+
+    {% if unpaid_items %}
+    <div style="padding:10px 12px; background:var(--surface-alt); border-radius:10px;" class="stack-list">
+      <div style="font-size:0.86rem; font-weight:600;">
+        Parfums encaissés (retirés du stock dès validation) :
+      </div>
+      {% for it in unpaid_items %}
+      {% set unpaid_qty = it.quantity - it.paid_quantity %}
+      <div class="row-between" style="gap:8px;">
+        <div style="font-size:0.9rem;">
+          <strong>{{ it.perfume_name }}</strong>
+          <span class="perfume-meta">({{ unpaid_qty }} restant &middot; {{ it.unit_selling_cents | euros }} / u)</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <label for="pay_item_{{ it.id }}" class="sr-only">Quantité encaissée pour {{ it.perfume_name }}</label>
+          <input
+            type="number"
+            min="0"
+            max="{{ unpaid_qty }}"
+            step="1"
+            id="pay_item_{{ it.id }}"
+            name="pay_item_{{ it.id }}"
+            value="0"
+            data-unit-euros="{{ it.unit_selling_cents | euros_input }}"
+            class="input pay-item-qty"
+            style="width:72px; min-height:36px; padding:4px 8px; text-align:center; font-weight:600;"
+          >
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
     <div class="grid-2">
       <div class="field">
-        <label for="pay_amount_euros">Montant encaissé (€) *</label>
+        <label for="pay_amount_euros">Montant encaissé (€)</label>
         <input
           type="number"
           step="0.01"
@@ -135,7 +183,6 @@
           name="amount_euros"
           class="input"
           value="{{ order.remaining_cents | euros_input }}"
-          required
         >
       </div>
       <div class="field">
@@ -175,6 +222,13 @@
       <div class="row-between" style="padding:12px; background:var(--surface-alt); border-radius:10px;">
         <div>
           <strong>{{ it.perfume_name }}</strong>
+          {% if it.paid_quantity >= it.quantity %}
+            <span class="badge badge-ok" style="margin-left:6px;">Encaissé</span>
+          {% elif it.paid_quantity > 0 %}
+            <span class="badge badge-plum" style="margin-left:6px;">Encaissé : {{ it.paid_quantity }} / {{ it.quantity }}</span>
+          {% else %}
+            <span class="badge badge-warn" style="margin-left:6px;">Réservé (non encaissé)</span>
+          {% endif %}
           <div class="perfume-meta">
             {{ it.brand }} &middot; {{ it.volume_ml }} ml &middot; Coût d'achat : {{ it.unit_buying_cents | euros }} / u
             {% if it.retail_price_cents and it.retail_price_cents > 0 %}

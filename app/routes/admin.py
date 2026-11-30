@@ -431,10 +431,32 @@ async def admin_record_payment(request: Request, order_id: int) -> RedirectRespo
 
     form = await request.form()
     try:
-        amount_cents = _parse_euro_to_cents(str(form.get("amount_euros", "")), "Montant encaissé")
+        paid_items: dict[int, int] = {}
+        for key, value in form.items():
+            if key.startswith("pay_item_") and isinstance(value, str):
+                try:
+                    iid = int(key.removeprefix("pay_item_"))
+                    qty = int(value.strip() or "0")
+                except ValueError as exc:
+                    raise StockError("Quantité encaissée invalide.") from exc
+                if qty < 0:
+                    raise StockError("La quantité encaissée ne peut pas être négative.")
+                if qty > 0:
+                    paid_items[iid] = qty
+
+        amount_raw = str(form.get("amount_euros", "")).strip()
+        amount_cents = (
+            _parse_euro_to_cents(amount_raw, "Montant encaissé") if amount_raw else None
+        )
         payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
         note = str(form.get("note", "")).strip()
-        order = record_order_payment(order_id, amount_cents, payment_method=payment_method, note=note)
+        order = record_order_payment(
+            order_id,
+            amount_cents=amount_cents,
+            payment_method=payment_method,
+            note=note,
+            paid_items=paid_items or None,
+        )
         msg = (
             "Paiement complet enregistré."
             if order["status"] == "paid"

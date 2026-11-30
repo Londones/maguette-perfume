@@ -7,6 +7,7 @@ from app.database import iso_utc, utc_now, write_tx
 from app.seed import (
     INITIAL_PERFUMES,
     MIGRATION_HISTORICAL_V2,
+    MIGRATION_ITEM_PAID_QTY_V4,
     MIGRATION_PAYMENTS_V3,
     MIGRATION_RETAIL_PRICES,
     insert_historical_orders,
@@ -124,3 +125,46 @@ def run_migrations() -> None:
                 (MIGRATION_HISTORICAL_V2, now_str),
             )
             logger.info("Migration %s appliquée avec succès.", MIGRATION_HISTORICAL_V2)
+
+        applied_v4 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE id = ?",
+            (MIGRATION_ITEM_PAID_QTY_V4,),
+        ).fetchone()
+        if applied_v4 is None:
+            item_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(order_items)").fetchall()
+            }
+            if "paid_quantity" not in item_cols:
+                conn.execute(
+                    "ALTER TABLE order_items ADD COLUMN paid_quantity INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_payment_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    payment_id INTEGER NOT NULL,
+                    order_item_id INTEGER,
+                    perfume_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    FOREIGN KEY (payment_id) REFERENCES order_payments(id) ON DELETE CASCADE,
+                    FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE SET NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_order_payment_items_payment_id ON order_payment_items(payment_id)"
+            )
+            conn.execute(
+                """
+                UPDATE order_items
+                SET paid_quantity = quantity
+                WHERE order_id IN (SELECT id FROM orders WHERE status IN ('paid', 'partial'))
+                  AND paid_quantity = 0
+                """
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+                (MIGRATION_ITEM_PAID_QTY_V4, now_str),
+            )
+            logger.info("Migration %s appliquée avec succès.", MIGRATION_ITEM_PAID_QTY_V4)

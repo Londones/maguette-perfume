@@ -588,10 +588,10 @@ def test_partial_payments_and_payment_methods(client: TestClient) -> None:
     assert order_partial["paid_cents"] == 4000
     assert order_partial["total_selling_cents"] == 10000
 
-    # Physical stock permanently deducted when first partial payment is received
+    # Without specifying a perfume, bottles stay reserved until selected or order is fully paid
     bleu_after_p1 = get_perfume(bleu["id"])
-    assert bleu_after_p1["stock_quantity"] == 0
-    assert bleu_after_p1["reserved_quantity"] == 0
+    assert bleu_after_p1["available_quantity"] == 0
+    assert bleu_after_p1["reserved_quantity"] == 2
 
     stats_partial = get_dashboard_stats()
     assert stats_partial["revenue_cents"] == 53200 + 10000
@@ -615,9 +615,12 @@ def test_partial_payments_and_payment_methods(client: TestClient) -> None:
         follow_redirects=False,
     )
     assert p2.status_code == 303
-    order_paid, _ = get_order_by_code(code)
+    order_paid, paid_items = get_order_by_code(code)
     assert order_paid["status"] == "paid"
     assert order_paid["paid_cents"] == 10000
+    assert paid_items[0]["paid_quantity"] == 2
+    assert get_perfume(bleu["id"])["stock_quantity"] == 0
+    assert get_perfume(bleu["id"])["reserved_quantity"] == 0
     payments = list_order_payments(oid)
     assert [p["payment_method"] for p in payments] == ["wero", "especes"]
 
@@ -656,7 +659,8 @@ def test_partial_payments_and_payment_methods(client: TestClient) -> None:
     )
     assert ds_resp.status_code == 303
     assert get_dashboard_stats()["remaining_cents"] == 3000
-    assert get_perfume(alien["id"])["stock_quantity"] == 1
+    assert get_perfume(alien["id"])["available_quantity"] == 1
+    assert get_perfume(alien["id"])["reserved_quantity"] == 1
 
 
 def test_edit_past_paid_order_items_and_customer(client: TestClient) -> None:
@@ -701,10 +705,11 @@ def test_edit_past_paid_order_items_and_customer(client: TestClient) -> None:
         follow_redirects=False,
     )
     assert add_resp.status_code == 303
-    assert get_perfume(myslf["id"])["stock_quantity"] == 1
+    assert get_perfume(myslf["id"])["available_quantity"] == 1
+    assert get_perfume(myslf["id"])["reserved_quantity"] == 1
 
     # 3. Edit quantities & prices: Si qty 1 -> 2 at 50€, MYSLF qty 1 -> 0 (removed & stock restored!)
-    _, items = client.get(f"/admin/commandes/{oid}") and get_order_by_code(f"CMD-{oid:04d}")
+    _, items = get_order_by_code(f"CMD-{oid:04d}")
     si_item = next(it for it in items if it["perfume_id"] == si["id"])
     myslf_item = next(it for it in items if it["perfume_id"] == myslf["id"])
 
@@ -720,9 +725,10 @@ def test_edit_past_paid_order_items_and_customer(client: TestClient) -> None:
     )
     assert edit_resp.status_code == 303
 
-    # MYSLF stock restored to 2, Si stock reduced to 1
-    assert get_perfume(myslf["id"])["stock_quantity"] == 2
-    assert get_perfume(si["id"])["stock_quantity"] == 1
+    # MYSLF available stock restored to 2, Si available stock reduced to 1 (1 paid + 1 reserved)
+    assert get_perfume(myslf["id"])["available_quantity"] == 2
+    assert get_perfume(myslf["id"])["reserved_quantity"] == 0
+    assert get_perfume(si["id"])["available_quantity"] == 1
 
     updated_order, updated_items = get_order_by_code(f"CMD-{oid:04d}")
     assert updated_order["customer_name"] == "Amina Traoré"
@@ -732,13 +738,15 @@ def test_edit_past_paid_order_items_and_customer(client: TestClient) -> None:
     assert updated_order["paid_cents"] == 5600
     assert updated_order["status"] == "partial"
 
-    # Pay remaining 44€ -> transitions back to paid
+    # Pay remaining 44€ -> transitions back to paid and auto-deducts 2nd Si bottle
     client.post(
         f"/admin/commandes/{oid}/paiements",
         data={"amount_euros": "44", "payment_method": "carte"},
         follow_redirects=False,
     )
     assert get_order_by_code(f"CMD-{oid:04d}")[0]["status"] == "paid"
+    assert get_perfume(si["id"])["stock_quantity"] == 1
+    assert get_perfume(si["id"])["reserved_quantity"] == 0
 
     # Detail page renders without emojis
     detail_html = client.get(f"/admin/commandes/{oid}")
@@ -761,3 +769,106 @@ def test_migration_003_backfills_payments(client: TestClient) -> None:
     assert o2["paid_cents"] == o2["total_selling_cents"] == 25000
     assert len(list_order_payments(o1["id"])) == 1
     assert len(list_order_payments(o2["id"])) == 1
+
+
+def test_partial_payment_deducts_only_selected_perfume(client: TestClient) -> None:
+    public = list_public_perfumes()
+    bleu = next(p for p in public if p["slug"] == "bleu-de-chanel-edp")   # stock 2
+    alien = next(p for p in public if p["slug"] == "alien-mugler-edp")    # stock 2
+
+    res = client.post(
+        "/api/orders",
+        json={
+            "customer_name": "Mariama",
+            "customer_phone": "06 77 66 55 44",
+            "items": [
+                {"perfume_id": bleu["id"], "quantity": 1},
+                {"perfume_id": alien["id"], "quantity": 1},
+            ],
+        },
+    )
+    assert res.status_code == 201
+    code = res.json()["order_code"]
+    order, items = get_order_by_code(code)
+    oid = order["id"]
+    bleu_item = next(it for it in items if it["perfume_id"] == bleu["id"])
+    alien_item = next(it for it in items if it["perfume_id"] == alien["id"])
+
+    _login_admin(client)
+
+    # Customer pays ONLY for Bleu de Chanel (amount left blank -> auto-computed 50€)
+    pay = client.post(
+        f"/admin/commandes/{oid}/paiements",
+        data={
+            f"pay_item_{bleu_item['id']}": "1",
+            f"pay_item_{alien_item['id']}": "0",
+            "amount_euros": "",
+            "payment_method": "wero",
+            "note": "Bleu payé",
+        },
+        follow_redirects=False,
+    )
+    assert pay.status_code == 303
+
+    # Bleu permanently deducted (stock 1, reserved 0), Alien still only reserved (stock 2, reserved 1)
+    bleu_now = get_perfume(bleu["id"])
+    alien_now = get_perfume(alien["id"])
+    assert bleu_now["stock_quantity"] == 1
+    assert bleu_now["reserved_quantity"] == 0
+    assert alien_now["stock_quantity"] == 2
+    assert alien_now["reserved_quantity"] == 1
+
+    order_mid, items_mid = get_order_by_code(code)
+    assert order_mid["status"] == "partial"
+    assert order_mid["paid_cents"] == 5000
+    assert next(it for it in items_mid if it["id"] == bleu_item["id"])["paid_quantity"] == 1
+    assert next(it for it in items_mid if it["id"] == alien_item["id"])["paid_quantity"] == 0
+
+    payments = list_order_payments(oid)
+    assert len(payments) == 1
+    assert payments[0]["items"][0]["perfume_name"] == "Bleu de Chanel"
+
+    # Deleting that payment puts Bleu back into reserved_quantity and restores physical stock
+    client.post(
+        f"/admin/commandes/{oid}/paiements/{payments[0]['id']}/supprimer",
+        follow_redirects=False,
+    )
+    assert get_perfume(bleu["id"])["stock_quantity"] == 2
+    assert get_perfume(bleu["id"])["reserved_quantity"] == 1
+
+    # Re-pay Bleu de Chanel, then remove Alien (qty=0) -> Alien released back to stock & order becomes paid!
+    client.post(
+        f"/admin/commandes/{oid}/paiements",
+        data={
+            f"pay_item_{bleu_item['id']}": "1",
+            f"pay_item_{alien_item['id']}": "0",
+            "amount_euros": "50",
+            "payment_method": "especes",
+        },
+        follow_redirects=False,
+    )
+    client.post(
+        f"/admin/commandes/{oid}/articles",
+        data={
+            f"item_qty_{bleu_item['id']}": "1",
+            f"item_price_{bleu_item['id']}": "50",
+            f"item_qty_{alien_item['id']}": "0",
+            f"item_price_{alien_item['id']}": "50",
+        },
+        follow_redirects=False,
+    )
+    assert get_perfume(alien["id"])["stock_quantity"] == 2
+    assert get_perfume(alien["id"])["reserved_quantity"] == 0
+    assert get_order_by_code(code)[0]["status"] == "paid"
+
+
+def test_migration_004_item_paid_quantity(client: TestClient) -> None:
+    with write_tx() as conn:
+        conn.execute("UPDATE order_items SET paid_quantity = 0")
+        conn.execute("DELETE FROM schema_migrations WHERE id = '004_add_item_paid_quantity'")
+
+    run_migrations()
+    run_migrations()
+
+    _, o1_items = get_order_by_code("CMD-0001")
+    assert all(it["paid_quantity"] == it["quantity"] for it in o1_items)

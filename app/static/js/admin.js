@@ -77,6 +77,32 @@
     }
   });
 
+  // 2b. Partial payment perfume selector -> auto-compute amount
+  const payItemInputs = Array.from(document.querySelectorAll(".pay-item-qty"));
+  const payAmountInput = document.getElementById("pay_amount_euros");
+  if (payItemInputs.length > 0 && payAmountInput) {
+    const updatePayAmountFromItems = () => {
+      let sum = 0;
+      let anySelected = false;
+      for (const inp of payItemInputs) {
+        const qty = Math.max(0, parseInt(inp.value || "0", 10) || 0);
+        if (qty > 0) {
+          anySelected = true;
+          const unit = parseFloat((inp.dataset.unitEuros || "0").replace(",", ".")) || 0;
+          sum += qty * unit;
+        }
+      }
+      if (anySelected) {
+        const rounded = Math.round(sum * 100) / 100;
+        payAmountInput.value = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+      }
+    };
+    for (const inp of payItemInputs) {
+      inp.addEventListener("input", updatePayAmountFromItems);
+      inp.addEventListener("change", updatePayAmountFromItems);
+    }
+  }
+
   // 3. Perfume form x2 buying price helper
   const doubleBtn = document.getElementById("double-price-btn");
   const buyInput = document.getElementById("buying_price_euros");

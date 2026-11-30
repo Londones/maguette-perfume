@@ -275,6 +275,7 @@ INITIAL_PERFUMES = [
 MIGRATION_HISTORICAL_V2 = "001_split_historical_orders_v2"
 MIGRATION_RETAIL_PRICES = "002_add_retail_price_cents"
 MIGRATION_PAYMENTS_V3 = "003_add_payments_and_order_editing"
+MIGRATION_ITEM_PAID_QTY_V4 = "004_add_item_paid_quantity"
 
 # Two historical confirmed orders before the website launched (11 bottles total)
 HISTORICAL_ORDERS = [
@@ -354,10 +355,10 @@ def insert_historical_orders(conn, now_str: str) -> None:
                 """
                 INSERT INTO order_items (
                     order_id, perfume_id, perfume_name, brand, volume_ml,
-                    quantity, unit_selling_cents, unit_buying_cents
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    quantity, paid_quantity, unit_selling_cents, unit_buying_cents
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (order_id, pid, name, brand, vol, qty, sell_c, buy_c),
+                (order_id, pid, name, brand, vol, qty, qty, sell_c, buy_c),
             )
 
         conn.execute(
@@ -416,4 +417,8 @@ def seed_initial_data() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
             (MIGRATION_PAYMENTS_V3, now_str),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+            (MIGRATION_ITEM_PAID_QTY_V4, now_str),
         )

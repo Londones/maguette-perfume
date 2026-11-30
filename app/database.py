@@ -150,6 +150,7 @@ def init_db() -> None:
                 brand TEXT NOT NULL,
                 volume_ml INTEGER NOT NULL DEFAULT 100,
                 quantity INTEGER NOT NULL,
+                paid_quantity INTEGER NOT NULL DEFAULT 0,
                 unit_selling_cents INTEGER NOT NULL,
                 unit_buying_cents INTEGER NOT NULL,
                 FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
@@ -164,6 +165,16 @@ def init_db() -> None:
                 note TEXT NOT NULL DEFAULT '',
                 paid_at TEXT NOT NULL,
                 FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS order_payment_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_id INTEGER NOT NULL,
+                order_item_id INTEGER,
+                perfume_name TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                FOREIGN KEY (payment_id) REFERENCES order_payments(id) ON DELETE CASCADE,
+                FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -184,6 +195,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
             CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
             CREATE INDEX IF NOT EXISTS idx_order_payments_order_id ON order_payments(order_id);
+            CREATE INDEX IF NOT EXISTS idx_order_payment_items_payment_id ON order_payment_items(payment_id);
             """
         )
     finally:
@@ -692,58 +704,94 @@ def _recompute_order_totals_and_status(
     return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
 
 
-def _deduct_stock_for_order_in_tx(
+def _deduct_item_quantities_in_tx(
     conn: sqlite3.Connection,
     order_id: int,
     status: str,
+    qty_by_item_id: dict[int, int],
     now_str: str,
-) -> None:
-    """Deduct physical stock (and release reservation if pending) when an order receives payment."""
-    items = conn.execute("SELECT * FROM order_items WHERE order_id = ?", (order_id,)).fetchall()
-    if status == "pending":
-        for it in items:
-            if it["perfume_id"] is not None:
-                pid = int(it["perfume_id"])
-                qty = int(it["quantity"])
-                p = conn.execute(
-                    "SELECT stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)
-                ).fetchone()
-                if p is not None:
-                    conn.execute(
-                        """
-                        UPDATE perfumes
-                        SET stock_quantity = MAX(0, stock_quantity - ?),
-                            reserved_quantity = MAX(0, reserved_quantity - ?),
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (qty, qty, now_str, pid),
-                    )
-    elif status == "expired":
-        for it in items:
+) -> list[tuple[int, str, int]]:
+    """Deduct specific unpaid item quantities from physical stock and mark them paid_quantity.
+
+    Returns list of (order_item_id, perfume_name, deducted_qty).
+    """
+    if not qty_by_item_id:
+        return []
+    rows = conn.execute(
+        "SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC",
+        (order_id,),
+    ).fetchall()
+    by_id = {int(r["id"]): r for r in rows}
+
+    deducted: list[tuple[int, str, int]] = []
+    # Validate all requested quantities first
+    for iid, pay_qty in qty_by_item_id.items():
+        if pay_qty <= 0:
+            continue
+        it = by_id.get(int(iid))
+        if it is None:
+            raise StockError("Article introuvable dans cette commande.")
+        unpaid = max(0, int(it["quantity"]) - int(it["paid_quantity"]))
+        if pay_qty > unpaid:
+            raise StockError(
+                f"Quantité encaissée trop élevée pour {it['perfume_name']} ({unpaid} restant à encaisser)."
+            )
+        if status == "expired":
             if it["perfume_id"] is None:
                 raise StockError(f"Le parfum {it['perfume_name']} a ete supprime du catalogue.")
-            pid = int(it["perfume_id"])
-            qty = int(it["quantity"])
             p = conn.execute(
-                "SELECT name, stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)
+                "SELECT name, stock_quantity, reserved_quantity FROM perfumes WHERE id = ?",
+                (int(it["perfume_id"]),),
             ).fetchone()
             if p is None:
                 raise StockError(f"Le parfum {it['perfume_name']} n'existe plus.")
             avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
-            if avail < qty:
+            if avail < pay_qty:
                 raise StockError(
                     f"Stock insuffisant pour confirmer {p['name']} apres expiration ({avail} disponible)."
                 )
-        for it in items:
-            conn.execute(
-                """
-                UPDATE perfumes
-                SET stock_quantity = stock_quantity - ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (int(it["quantity"]), now_str, int(it["perfume_id"])),
-            )
+        deducted.append((int(iid), str(it["perfume_name"]), int(pay_qty)))
+
+    for iid, _, pay_qty in deducted:
+        it = by_id[iid]
+        if it["perfume_id"] is not None:
+            pid = int(it["perfume_id"])
+            if status == "expired":
+                conn.execute(
+                    "UPDATE perfumes SET stock_quantity = MAX(0, stock_quantity - ?), updated_at = ? WHERE id = ?",
+                    (pay_qty, now_str, pid),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE perfumes
+                    SET stock_quantity = MAX(0, stock_quantity - ?),
+                        reserved_quantity = MAX(0, reserved_quantity - ?),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (pay_qty, pay_qty, now_str, pid),
+                )
+        conn.execute(
+            "UPDATE order_items SET paid_quantity = paid_quantity + ? WHERE id = ?",
+            (pay_qty, iid),
+        )
+    return deducted
+
+
+def _record_payment_items_in_tx(
+    conn: sqlite3.Connection,
+    payment_id: int,
+    deducted: list[tuple[int, str, int]],
+) -> None:
+    for iid, pname, qty in deducted:
+        conn.execute(
+            """
+            INSERT INTO order_payment_items (payment_id, order_item_id, perfume_name, quantity)
+            VALUES (?, ?, ?, ?)
+            """,
+            (payment_id, iid, pname, qty),
+        )
 
 
 def update_order_item_prices(order_id: int, prices_by_item_id: dict[int, int]) -> dict[str, Any]:
@@ -762,7 +810,7 @@ def confirm_order_payment(
     prices_by_item_id: dict[int, int] | None = None,
     payment_method: str = "especes",
 ) -> dict[str, Any]:
-    """Mark order fully paid (recording remaining balance) and permanently deduct stock."""
+    """Mark order fully paid (recording remaining balance) and permanently deduct unpaid stock."""
     if payment_method not in VALID_PAYMENT_METHOD_KEYS:
         raise StockError("Moyen de paiement invalide.")
     now_str = iso_utc(utc_now())
@@ -774,37 +822,54 @@ def confirm_order_payment(
         if status == "cancelled":
             raise StockError("Impossible de confirmer une commande deja annulee.")
 
+        _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
+        items = conn.execute("SELECT * FROM order_items WHERE order_id = ?", (order_id,)).fetchall()
+        unpaid_map = {
+            int(it["id"]): int(it["quantity"]) - int(it["paid_quantity"])
+            for it in items
+            if int(it["quantity"]) > int(it["paid_quantity"])
+        }
+        deducted = _deduct_item_quantities_in_tx(conn, order_id, status, unpaid_map, now_str)
+
         if status in ("pending", "expired"):
-            _deduct_stock_for_order_in_tx(conn, order_id, status, now_str)
             conn.execute(
                 "UPDATE orders SET status = 'partial', expires_at = NULL WHERE id = ?",
                 (order_id,),
             )
 
-        _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
         updated = _recompute_order_totals_and_status(conn, order_id, now_str)
         remaining = max(0, int(updated["total_selling_cents"]) - int(updated["paid_cents"]))
         if remaining > 0:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (order_id, remaining, payment_method, "Paiement complet", now_str),
             )
+            _record_payment_items_in_tx(conn, int(cur.lastrowid), deducted)
             updated = _recompute_order_totals_and_status(conn, order_id, now_str)
+        elif deducted:
+            # Edge case: already paid in money, remaining bottles deducted
+            cur = conn.execute(
+                """
+                INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
+                VALUES (?, 0, ?, ?, ?)
+                """,
+                (order_id, payment_method, "Remise des flacons", now_str),
+            )
+            _record_payment_items_in_tx(conn, int(cur.lastrowid), deducted)
         return updated
 
 
 def record_order_payment(
     order_id: int,
-    amount_cents: int,
+    amount_cents: int | None = None,
     payment_method: str = "especes",
     note: str = "",
+    paid_items: dict[int, int] | None = None,
 ) -> dict[str, Any]:
-    """Record a partial or full payment on a pending, expired, or partial order."""
-    if amount_cents <= 0:
-        raise StockError("Le montant encaisse doit etre superieur a zero.")
+    """Record a partial or full payment, deducting only the selected perfumes from physical stock."""
     if payment_method not in VALID_PAYMENT_METHOD_KEYS:
         raise StockError("Moyen de paiement invalide.")
     now_str = iso_utc(utc_now())
@@ -819,31 +884,59 @@ def record_order_payment(
         if status == "paid":
             raise StockError("Cette commande est deja entierement payee.")
 
+        clean_items = {int(k): int(v) for k, v in (paid_items or {}).items() if int(v) > 0}
+        if amount_cents is None:
+            if not clean_items:
+                raise StockError("Indiquez un montant ou sélectionnez au moins un parfum encaissé.")
+            items = conn.execute("SELECT id, unit_selling_cents FROM order_items WHERE order_id = ?", (order_id,)).fetchall()
+            price_by_id = {int(r["id"]): int(r["unit_selling_cents"]) for r in items}
+            amount_cents = sum(price_by_id.get(iid, 0) * qty for iid, qty in clean_items.items())
+
+        if amount_cents <= 0:
+            raise StockError("Le montant encaisse doit etre superieur a zero.")
+
         remaining = max(0, int(order["total_selling_cents"]) - int(order["paid_cents"]))
         if remaining > 0 and amount_cents > remaining:
             raise StockError(
                 f"Le montant depasse le reste a encaisser ({remaining / 100:.2f} €)."
             )
 
+        deducted = _deduct_item_quantities_in_tx(conn, order_id, status, clean_items, now_str)
         if status in ("pending", "expired"):
-            _deduct_stock_for_order_in_tx(conn, order_id, status, now_str)
             conn.execute(
                 "UPDATE orders SET status = 'partial', expires_at = NULL WHERE id = ?",
                 (order_id,),
             )
 
-        conn.execute(
+        cur = conn.execute(
             """
             INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
             VALUES (?, ?, ?, ?, ?)
             """,
             (order_id, amount_cents, payment_method, note.strip(), now_str),
         )
-        return _recompute_order_totals_and_status(conn, order_id, now_str)
+        payment_id = int(cur.lastrowid)
+        _record_payment_items_in_tx(conn, payment_id, deducted)
+
+        updated = _recompute_order_totals_and_status(conn, order_id, now_str)
+        if updated["status"] == "paid":
+            # Auto-settle any remaining unpaid bottles when the order becomes 100% paid
+            items_after = conn.execute(
+                "SELECT * FROM order_items WHERE order_id = ?", (order_id,)
+            ).fetchall()
+            leftover = {
+                int(it["id"]): int(it["quantity"]) - int(it["paid_quantity"])
+                for it in items_after
+                if int(it["quantity"]) > int(it["paid_quantity"])
+            }
+            if leftover:
+                extra = _deduct_item_quantities_in_tx(conn, order_id, "partial", leftover, now_str)
+                _record_payment_items_in_tx(conn, payment_id, extra)
+        return updated
 
 
 def delete_order_payment(order_id: int, payment_id: int) -> dict[str, Any]:
-    """Remove a recorded payment from an order and recompute status."""
+    """Remove a recorded payment, restore its paid perfume quantities back to reserved, and recompute."""
     now_str = iso_utc(utc_now())
     with write_tx() as conn:
         order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -851,12 +944,49 @@ def delete_order_payment(order_id: int, payment_id: int) -> dict[str, Any]:
             raise StockError("Commande introuvable.")
         if order["status"] == "cancelled":
             raise StockError("Impossible de modifier les paiements d'une commande annulee.")
-        cur = conn.execute(
+
+        existing = conn.execute(
+            "SELECT id FROM order_payments WHERE id = ? AND order_id = ?",
+            (payment_id, order_id),
+        ).fetchone()
+        if existing is None:
+            raise StockError("Encaissement introuvable.")
+
+        linked_items = conn.execute(
+            "SELECT order_item_id, quantity FROM order_payment_items WHERE payment_id = ?",
+            (payment_id,),
+        ).fetchall()
+        for li in linked_items:
+            if li["order_item_id"] is None:
+                continue
+            it = conn.execute(
+                "SELECT id, perfume_id, paid_quantity FROM order_items WHERE id = ? AND order_id = ?",
+                (int(li["order_item_id"]), order_id),
+            ).fetchone()
+            if it is None:
+                continue
+            revert_qty = min(int(li["quantity"]), int(it["paid_quantity"]))
+            if revert_qty > 0:
+                conn.execute(
+                    "UPDATE order_items SET paid_quantity = paid_quantity - ? WHERE id = ?",
+                    (revert_qty, int(it["id"])),
+                )
+                if it["perfume_id"] is not None:
+                    conn.execute(
+                        """
+                        UPDATE perfumes
+                        SET stock_quantity = stock_quantity + ?,
+                            reserved_quantity = reserved_quantity + ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (revert_qty, revert_qty, now_str, int(it["perfume_id"])),
+                    )
+
+        conn.execute(
             "DELETE FROM order_payments WHERE id = ? AND order_id = ?",
             (payment_id, order_id),
         )
-        if cur.rowcount == 0:
-            raise StockError("Encaissement introuvable.")
         return _recompute_order_totals_and_status(conn, order_id, now_str)
 
 
@@ -952,30 +1082,52 @@ def update_order_items(
                         f"Stock insuffisant pour ajouter {diff}x {p['name']} ({avail} disponible)."
                     )
 
-        # Apply stock adjustments and item updates
+        # Apply stock adjustments and item updates using per-item paid_quantity invariant
         for it, new_qty, new_price in deltas:
             iid = int(it["id"])
             old_qty = int(it["quantity"])
+            paid_qty = int(it["paid_quantity"])
             diff = new_qty - old_qty
-            if diff != 0 and it["perfume_id"] is not None:
-                pid = int(it["perfume_id"])
-                if status == "pending":
+
+            if diff > 0:
+                if it["perfume_id"] is not None:
                     conn.execute(
                         """
                         UPDATE perfumes
-                        SET reserved_quantity = MAX(0, reserved_quantity + ?), updated_at = ?
+                        SET reserved_quantity = reserved_quantity + ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (diff, now_str, pid),
+                        (diff, now_str, int(it["perfume_id"])),
                     )
-                else:  # paid or partial: adjust physical stock directly
+            elif diff < 0:
+                reduce = -diff
+                unpaid = max(0, old_qty - paid_qty)
+                release_reserved = min(unpaid, reduce)
+                restore_stock = reduce - release_reserved
+                if it["perfume_id"] is not None:
+                    pid = int(it["perfume_id"])
+                    if release_reserved > 0:
+                        conn.execute(
+                            """
+                            UPDATE perfumes
+                            SET reserved_quantity = MAX(0, reserved_quantity - ?), updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (release_reserved, now_str, pid),
+                        )
+                    if restore_stock > 0:
+                        conn.execute(
+                            """
+                            UPDATE perfumes
+                            SET stock_quantity = stock_quantity + ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (restore_stock, now_str, pid),
+                        )
+                if restore_stock > 0:
                     conn.execute(
-                        """
-                        UPDATE perfumes
-                        SET stock_quantity = MAX(0, stock_quantity - ?), updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (diff, now_str, pid),
+                        "UPDATE order_items SET paid_quantity = MAX(0, paid_quantity - ?) WHERE id = ?",
+                        (restore_stock, iid),
                     )
 
             if new_qty == 0:
@@ -1018,23 +1170,18 @@ def add_order_item(
         if avail < quantity:
             raise StockError(f"Stock insuffisant pour {p['name']} ({avail} disponible).")
 
-        if status == "pending":
-            conn.execute(
-                "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
-                (quantity, now_str, perfume_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
-                (quantity, now_str, perfume_id),
-            )
+        # Newly added bottles are unpaid until paid -> hold them in reserved_quantity
+        conn.execute(
+            "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
+            (quantity, now_str, perfume_id),
+        )
 
         conn.execute(
             """
             INSERT INTO order_items (
                 order_id, perfume_id, perfume_name, brand, volume_ml,
-                quantity, unit_selling_cents, unit_buying_cents
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                quantity, paid_quantity, unit_selling_cents, unit_buying_cents
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 order_id,
@@ -1073,23 +1220,17 @@ def cancel_order(order_id: int) -> dict[str, Any]:
                 continue
             pid = int(it["perfume_id"])
             qty = int(it["quantity"])
-            if status == "pending":
+            paid_qty = int(it["paid_quantity"])
+            unpaid_qty = max(0, qty - paid_qty)
+            if paid_qty > 0:
                 conn.execute(
-                    """
-                    UPDATE perfumes
-                    SET reserved_quantity = MAX(0, reserved_quantity - ?), updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (qty, now_str, pid),
+                    "UPDATE perfumes SET stock_quantity = stock_quantity + ?, updated_at = ? WHERE id = ?",
+                    (paid_qty, now_str, pid),
                 )
-            elif status in ("paid", "partial"):
+            if unpaid_qty > 0:
                 conn.execute(
-                    """
-                    UPDATE perfumes
-                    SET stock_quantity = stock_quantity + ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (qty, now_str, pid),
+                    "UPDATE perfumes SET reserved_quantity = MAX(0, reserved_quantity - ?), updated_at = ? WHERE id = ?",
+                    (unpaid_qty, now_str, pid),
                 )
 
         conn.execute(
@@ -1140,11 +1281,19 @@ def create_direct_sale(
 
         is_fully_paid = paid_now >= total_sell and total_sell > 0
         initial_status = "paid" if is_fully_paid else "partial"
+        paid_qty = quantity if is_fully_paid else 0
 
-        conn.execute(
-            "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
-            (quantity, now_str, perfume_id),
-        )
+        if is_fully_paid:
+            conn.execute(
+                "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
+                (quantity, now_str, perfume_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
+                (quantity, now_str, perfume_id),
+            )
+
         cur = conn.execute(
             """
             INSERT INTO orders (
@@ -1169,12 +1318,12 @@ def create_direct_sale(
         oid = int(cur.lastrowid)
         code = f"CMD-{oid:04d}"
         conn.execute("UPDATE orders SET order_code = ? WHERE id = ?", (code, oid))
-        conn.execute(
+        item_cur = conn.execute(
             """
             INSERT INTO order_items (
                 order_id, perfume_id, perfume_name, brand, volume_ml,
-                quantity, unit_selling_cents, unit_buying_cents
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                quantity, paid_quantity, unit_selling_cents, unit_buying_cents
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 oid,
@@ -1183,12 +1332,14 @@ def create_direct_sale(
                 p["brand"],
                 int(p["volume_ml"]),
                 quantity,
+                paid_qty,
                 unit_selling_cents,
                 unit_buy,
             ),
         )
+        order_item_id = int(item_cur.lastrowid)
         if paid_now > 0:
-            conn.execute(
+            pay_cur = conn.execute(
                 """
                 INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -1201,6 +1352,10 @@ def create_direct_sale(
                     now_str,
                 ),
             )
+            if is_fully_paid:
+                _record_payment_items_in_tx(
+                    conn, int(pay_cur.lastrowid), [(order_item_id, p["name"], quantity)]
+                )
         return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone())
 
 
@@ -1210,7 +1365,20 @@ def list_order_payments(order_id: int) -> list[dict[str, Any]]:
             "SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC",
             (order_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        payments = [dict(r) for r in rows]
+        if payments:
+            pids = [p["id"] for p in payments]
+            placeholders = ",".join("?" for _ in pids)
+            item_rows = conn.execute(
+                f"SELECT * FROM order_payment_items WHERE payment_id IN ({placeholders}) ORDER BY id ASC",
+                pids,
+            ).fetchall()
+            by_pid: dict[int, list[dict[str, Any]]] = {pid: [] for pid in pids}
+            for ir in item_rows:
+                by_pid[int(ir["payment_id"])].append(dict(ir))
+            for p in payments:
+                p["items"] = by_pid.get(int(p["id"]), [])
+        return payments
 
 
 def get_order_by_code(order_code: str) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
