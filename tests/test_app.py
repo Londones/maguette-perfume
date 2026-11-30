@@ -930,7 +930,7 @@ def test_manual_multi_perfume_order(client: TestClient) -> None:
     assert "err=" in res_oversell.headers["location"]
     assert get_perfume(si["id"])["stock_quantity"] == 1
 
-    # 4. Multi-perfume manual order with status='pending' reserves stock without deducting
+    # 4. Multi-perfume manual order with status='pending' does NOT auto-expire by default
     alien = next(p for p in public if p["slug"] == "alien-mugler-edp")  # stock 2
     res_pend = client.post(
         "/admin/commandes/nouvelle",
@@ -949,9 +949,77 @@ def test_manual_multi_perfume_order(client: TestClient) -> None:
     assert order_pend["status"] == "pending"
     assert order_pend["paid_cents"] == 0
     assert order_pend["total_selling_cents"] == 15200
-    assert order_pend["expires_at"] is not None
+    assert order_pend["expires_at"] is None
     assert all(it["paid_quantity"] == 0 for it in pend_items)
     assert get_perfume(si["id"])["stock_quantity"] == 1
     assert get_perfume(si["id"])["reserved_quantity"] == 1
     assert get_perfume(alien["id"])["stock_quantity"] == 2
     assert get_perfume(alien["id"])["reserved_quantity"] == 2
+    pend_detail = client.get(f"/admin/commandes/{oid_pend}")
+    assert pend_detail.status_code == 200
+    assert "Réservation sans expiration automatique" in pend_detail.text
+    assert not EMOJI_RE.search(pend_detail.text)
+
+    # Release oid_pend, then test explicit auto_expire='1'
+    client.post(f"/admin/commandes/{oid_pend}/annuler", follow_redirects=False)
+    res_pend_exp = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(si["id"])],
+            "quantity": ["1"],
+            "unit_selling_euros": ["48"],
+            "initial_status": "pending",
+            "auto_expire": "1",
+            "customer_name": "Binta",
+        },
+        follow_redirects=False,
+    )
+    assert res_pend_exp.status_code == 303
+    oid_exp = int(res_pend_exp.headers["location"].split("/admin/commandes/")[1].split("?")[0])
+    assert get_order_by_code(f"CMD-{oid_exp:04d}")[0]["expires_at"] is not None
+    client.post(f"/admin/commandes/{oid_exp}/annuler", follow_redirects=False)
+
+    # 5. Multi-perfume partial manual order with paid_quantity deducts paid item & can be reverted
+    res_part = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(si["id"]), str(alien["id"])],
+            "quantity": ["1", "2"],
+            "unit_selling_euros": ["50", "45"],
+            "paid_quantity": ["1", "0"],
+            "initial_status": "partial",
+            "payment_method": "virement",
+            "paid_euros": "",
+            "customer_name": "Mariam",
+        },
+        follow_redirects=False,
+    )
+    assert res_part.status_code == 303
+    oid_part = int(res_part.headers["location"].split("/admin/commandes/")[1].split("?")[0])
+    order_part, part_items = get_order_by_code(f"CMD-{oid_part:04d}")
+    assert order_part["status"] == "partial"
+    assert order_part["total_selling_cents"] == 14000
+    assert order_part["paid_cents"] == 5000
+    assert part_items[0]["paid_quantity"] == 1
+    assert part_items[1]["paid_quantity"] == 0
+    assert get_perfume(si["id"])["stock_quantity"] == 0
+    assert get_perfume(si["id"])["reserved_quantity"] == 0
+    assert get_perfume(alien["id"])["stock_quantity"] == 2
+    assert get_perfume(alien["id"])["reserved_quantity"] == 2
+
+    payments = list_order_payments(oid_part)
+    assert len(payments) == 1
+    assert payments[0]["amount_cents"] == 5000
+    assert len(payments[0]["items"]) == 1
+    assert payments[0]["items"][0]["quantity"] == 1
+
+    # Deleting that initial payment restores stock and reserved_quantity
+    del_resp = client.post(
+        f"/admin/commandes/{oid_part}/paiements/{payments[0]['id']}/supprimer",
+        follow_redirects=False,
+    )
+    assert del_resp.status_code == 303
+    assert get_perfume(si["id"])["stock_quantity"] == 1
+    assert get_perfume(si["id"])["reserved_quantity"] == 1
+    _, reverted_items = get_order_by_code(f"CMD-{oid_part:04d}")
+    assert reverted_items[0]["paid_quantity"] == 0

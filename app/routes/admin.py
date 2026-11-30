@@ -245,6 +245,7 @@ def admin_orders(request: Request) -> HTMLResponse:
             "orders": orders,
             "perfumes": perfumes,
             "payment_methods": PAYMENT_METHODS,
+            "reservation_hours": get_settings().reservation_hours,
             "status_filter": status,
             "search": q,
             "flash": flash,
@@ -265,11 +266,16 @@ async def admin_create_manual_order(request: Request) -> RedirectResponse:
         perfume_ids = form.getlist("perfume_id")
         quantities = form.getlist("quantity")
         unit_prices = form.getlist("unit_selling_euros")
+        paid_quantities = form.getlist("paid_quantity")
         if not (len(perfume_ids) == len(quantities) == len(unit_prices)):
             raise ValueError("Lignes de commande invalides.")
+        if paid_quantities and len(paid_quantities) != len(perfume_ids):
+            raise ValueError("Lignes de commande invalides.")
 
-        items: list[tuple[int, int, int]] = []
-        for pid_raw, qty_raw, price_raw in zip(perfume_ids, quantities, unit_prices):
+        items: list[tuple[int, int, int, int]] = []
+        for idx, (pid_raw, qty_raw, price_raw) in enumerate(
+            zip(perfume_ids, quantities, unit_prices)
+        ):
             pid_str = str(pid_raw).strip()
             if not pid_str:
                 continue
@@ -278,7 +284,12 @@ async def admin_create_manual_order(request: Request) -> RedirectResponse:
             unit_price_cents = _parse_euro_to_cents(
                 str(price_raw), "Prix de vente unitaire"
             )
-            items.append((pid, qty, unit_price_cents))
+            paid_qty = (
+                int(str(paid_quantities[idx]).strip() or "0")
+                if idx < len(paid_quantities)
+                else 0
+            )
+            items.append((pid, qty, unit_price_cents, paid_qty))
 
         payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
         paid_raw = str(form.get("paid_euros", "")).strip()
@@ -290,6 +301,12 @@ async def admin_create_manual_order(request: Request) -> RedirectResponse:
             initial_status = initial_status_raw
         else:
             initial_status = "paid" if initial_paid_cents is None else "partial"
+        auto_expire = str(form.get("auto_expire", "")).strip().lower() in {
+            "1",
+            "true",
+            "on",
+            "yes",
+        }
 
         customer_name = str(form.get("customer_name", "")).strip()
         customer_phone = str(form.get("customer_phone", "")).strip()
@@ -302,6 +319,7 @@ async def admin_create_manual_order(request: Request) -> RedirectResponse:
             payment_method=payment_method,
             initial_status=initial_status,
             initial_paid_cents=initial_paid_cents,
+            auto_expire=auto_expire,
         )
         return RedirectResponse(
             url=f"/admin/commandes/{order['id']}?msg={quote('Commande enregistrée.')}",

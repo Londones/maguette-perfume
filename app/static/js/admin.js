@@ -59,6 +59,8 @@
   const manualMethodWrap = document.getElementById("manual-payment-method-wrap");
   const manualPaidWrap = document.getElementById("manual-paid-euros-wrap");
   const manualPaidInput = document.getElementById("ds-paid-euros");
+  const manualAutoExpireWrap = document.getElementById("manual-auto-expire-wrap");
+  const manualAutoExpireInput = document.getElementById("ds-auto-expire");
   const addItemPerfume = document.getElementById("add-item-perfume");
   const addItemPrice = document.getElementById("add-item-price");
 
@@ -75,6 +77,45 @@
       const btn = row.querySelector(".remove-manual-row-btn");
       if (btn) btn.style.display = rows.length > 1 ? "inline-flex" : "none";
     });
+  }
+
+  function syncManualRowPaidMax(row) {
+    const qtyInput = row.querySelector(".manual-qty-input");
+    const paidQtyInput = row.querySelector(".manual-paid-qty-input");
+    if (!qtyInput || !paidQtyInput) return;
+    const maxQty = Math.max(1, parseInt(qtyInput.value || "1", 10) || 1);
+    paidQtyInput.max = String(maxQty);
+    const curPaid = parseInt(paidQtyInput.value || "0", 10) || 0;
+    if (curPaid > maxQty) paidQtyInput.value = String(maxQty);
+    if (curPaid < 0) paidQtyInput.value = "0";
+  }
+
+  function recomputeManualPaidFromItems(force = false) {
+    if (!manualRowsContainer || !manualPaidInput || !manualStatusSelect) return;
+    if (manualStatusSelect.value !== "partial") return;
+    let paidSum = 0;
+    let anyPaidSelected = false;
+    manualRowsContainer.querySelectorAll(".manual-order-row").forEach((row) => {
+      const paidQty = Math.max(
+        0,
+        parseInt(row.querySelector(".manual-paid-qty-input")?.value || "0", 10) || 0
+      );
+      const price =
+        parseFloat((row.querySelector(".manual-price-input")?.value || "0").replace(",", ".")) || 0;
+      if (paidQty > 0) {
+        anyPaidSelected = true;
+        if (price >= 0) paidSum += paidQty * price;
+      }
+    });
+    if (anyPaidSelected || force) {
+      const rounded = Math.round(paidSum * 100) / 100;
+      manualPaidInput.value =
+        anyPaidSelected
+          ? Number.isInteger(rounded)
+            ? String(rounded)
+            : rounded.toFixed(2)
+          : "";
+    }
   }
 
   function recomputeManualOrderTotal() {
@@ -97,6 +138,21 @@
     if (manualPaidWrap) {
       manualPaidWrap.style.display = st === "partial" ? "flex" : "none";
     }
+    if (manualAutoExpireWrap) {
+      manualAutoExpireWrap.style.display = st === "pending" ? "flex" : "none";
+    }
+    if (st !== "pending" && manualAutoExpireInput) {
+      manualAutoExpireInput.checked = false;
+    }
+    if (manualRowsContainer) {
+      manualRowsContainer.querySelectorAll(".manual-order-row").forEach((row) => {
+        const paidWrap = row.querySelector(".manual-paid-qty-wrap");
+        const paidQtyInput = row.querySelector(".manual-paid-qty-input");
+        if (paidWrap) paidWrap.style.display = st === "partial" ? "flex" : "none";
+        if (st !== "partial" && paidQtyInput) paidQtyInput.value = "0";
+        syncManualRowPaidMax(row);
+      });
+    }
     if (st !== "partial" && manualPaidInput) {
       manualPaidInput.value = "";
     }
@@ -110,11 +166,17 @@
     const select = clone.querySelector(".manual-perfume-select");
     const qty = clone.querySelector(".manual-qty-input");
     const price = clone.querySelector(".manual-price-input");
+    const paidQty = clone.querySelector(".manual-paid-qty-input");
     if (select) select.value = "";
     if (qty) qty.value = "1";
     if (price) price.value = "";
+    if (paidQty) {
+      paidQty.value = "0";
+      paidQty.max = "1";
+    }
     manualRowsContainer.appendChild(clone);
     updateManualRowButtons();
+    updateManualPaymentVisibility();
     recomputeManualOrderTotal();
   });
 
@@ -128,12 +190,28 @@
         priceInput.value = opt.dataset.defaultPrice;
       }
       recomputeManualOrderTotal();
+      recomputeManualPaidFromItems();
+      return;
+    }
+    if (ev.target.closest?.(".manual-paid-qty-input")) {
+      const row = ev.target.closest(".manual-order-row");
+      if (row) syncManualRowPaidMax(row);
+      recomputeManualPaidFromItems(true);
     }
   });
 
   manualRowsContainer?.addEventListener("input", (ev) => {
-    if (ev.target.closest?.(".manual-qty-input, .manual-price-input")) {
+    const row = ev.target.closest?.(".manual-order-row");
+    if (ev.target.closest?.(".manual-qty-input")) {
+      if (row) syncManualRowPaidMax(row);
       recomputeManualOrderTotal();
+      recomputeManualPaidFromItems();
+    } else if (ev.target.closest?.(".manual-price-input")) {
+      recomputeManualOrderTotal();
+      recomputeManualPaidFromItems();
+    } else if (ev.target.closest?.(".manual-paid-qty-input")) {
+      if (row) syncManualRowPaidMax(row);
+      recomputeManualPaidFromItems(true);
     }
   });
 
@@ -145,6 +223,7 @@
     removeBtn.closest(".manual-order-row")?.remove();
     updateManualRowButtons();
     recomputeManualOrderTotal();
+    recomputeManualPaidFromItems(true);
   });
 
   manualStatusSelect?.addEventListener("change", updateManualPaymentVisibility);

@@ -25,6 +25,8 @@
       </div>
       {% if order.expires_at and order.status == 'pending' %}
       <div class="perfume-meta">Expiration automatique : {{ order.expires_at | dt_fr }}</div>
+      {% elif order.status == 'pending' %}
+      <div class="perfume-meta">Réservation sans expiration automatique</div>
       {% endif %}
       {% if order.confirmed_at %}
       <div class="perfume-meta">Confirmée le : {{ order.confirmed_at | dt_fr }}</div>

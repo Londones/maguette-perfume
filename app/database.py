@@ -1244,10 +1244,11 @@ def create_manual_order(
     customer_name: str,
     customer_phone: str,
     customer_note: str,
-    items: list[tuple[int, int, int]],
+    items: list[tuple[int, int, int] | tuple[int, int, int, int]],
     payment_method: str = "especes",
     initial_status: str = "paid",
     initial_paid_cents: int | None = None,
+    auto_expire: bool = False,
 ) -> dict[str, Any]:
     """Create a manual multi-perfume order or sale from the admin panel."""
     if not items:
@@ -1257,12 +1258,23 @@ def create_manual_order(
     if payment_method not in VALID_PAYMENT_METHOD_KEYS:
         raise StockError("Moyen de paiement invalide.")
 
+    normalized_items: list[tuple[int, int, int, int]] = []
     qty_by_perfume: dict[int, int] = {}
-    for perfume_id, quantity, unit_selling_cents in items:
+    for row in items:
+        if len(row) == 3:
+            perfume_id, quantity, unit_selling_cents = row
+            paid_qty = 0
+        elif len(row) == 4:
+            perfume_id, quantity, unit_selling_cents, paid_qty = row
+        else:
+            raise StockError("Format d'article invalide.")
         if quantity <= 0:
             raise StockError("La quantité doit être supérieure à zéro.")
         if unit_selling_cents < 0:
             raise StockError("Le prix de vente ne peut pas être négatif.")
+        if paid_qty < 0 or paid_qty > quantity:
+            raise StockError("La quantité déjà payée ne peut pas dépasser la quantité commandée.")
+        normalized_items.append((perfume_id, quantity, unit_selling_cents, paid_qty))
         qty_by_perfume[perfume_id] = qty_by_perfume.get(perfume_id, 0) + quantity
 
     now_dt = utc_now()
@@ -1284,20 +1296,26 @@ def create_manual_order(
 
         total_sell = 0
         total_buy = 0
-        resolved_items: list[tuple[int, Any, int, int, int]] = []
-        for perfume_id, quantity, unit_selling_cents in items:
+        selected_paid_items_total = 0
+        resolved_items: list[tuple[int, Any, int, int, int, int]] = []
+        for perfume_id, quantity, unit_selling_cents, item_paid_qty in normalized_items:
             p = perfume_rows[perfume_id]
             unit_buy = int(p["buying_price_cents"])
             total_sell += unit_selling_cents * quantity
             total_buy += unit_buy * quantity
-            resolved_items.append((perfume_id, p, quantity, unit_selling_cents, unit_buy))
+            selected_paid_items_total += unit_selling_cents * item_paid_qty
+            resolved_items.append(
+                (perfume_id, p, quantity, unit_selling_cents, unit_buy, item_paid_qty)
+            )
 
         if initial_status == "pending":
             paid_now = 0
             status = "pending"
             is_fully_paid = False
-            expires_at: str | None = iso_utc(
-                now_dt + timedelta(hours=get_settings().reservation_hours)
+            expires_at: str | None = (
+                iso_utc(now_dt + timedelta(hours=get_settings().reservation_hours))
+                if auto_expire
+                else None
             )
             confirmed_at: str | None = None
         elif initial_status == "paid":
@@ -1307,26 +1325,66 @@ def create_manual_order(
             expires_at = None
             confirmed_at = now_str
         else:
-            paid_now = 0 if initial_paid_cents is None else int(initial_paid_cents)
+            paid_now = (
+                selected_paid_items_total
+                if initial_paid_cents is None
+                else int(initial_paid_cents)
+            )
             if paid_now < 0:
                 raise StockError("Le montant encaissé ne peut pas être négatif.")
             if total_sell > 0 and paid_now > total_sell:
                 raise StockError("Le montant encaissé dépasse le total de la commande.")
+            if selected_paid_items_total > 0 and paid_now == 0:
+                raise StockError(
+                    "Indiquez le montant encaissé pour les parfums marqués comme payés."
+                )
             is_fully_paid = total_sell > 0 and paid_now >= total_sell
             status = "paid" if is_fully_paid else "partial"
             expires_at = None
             confirmed_at = now_str if is_fully_paid else None
 
-        for perfume_id, needed_qty in qty_by_perfume.items():
+        deduct_by_perfume: dict[int, int] = {}
+        reserve_by_perfume: dict[int, int] = {}
+        item_effective_paid: list[int] = []
+        for perfume_id, _, quantity, _, _, item_paid_qty in resolved_items:
             if is_fully_paid:
+                eff_paid = quantity
+            elif status == "pending":
+                eff_paid = 0
+            else:
+                eff_paid = item_paid_qty
+            item_effective_paid.append(eff_paid)
+            if eff_paid > 0:
+                deduct_by_perfume[perfume_id] = deduct_by_perfume.get(perfume_id, 0) + eff_paid
+            unpaid_qty = quantity - eff_paid
+            if unpaid_qty > 0:
+                reserve_by_perfume[perfume_id] = (
+                    reserve_by_perfume.get(perfume_id, 0) + unpaid_qty
+                )
+
+        for perfume_id in perfume_rows:
+            deduct_q = deduct_by_perfume.get(perfume_id, 0)
+            reserve_q = reserve_by_perfume.get(perfume_id, 0)
+            if deduct_q > 0 and reserve_q > 0:
+                conn.execute(
+                    """
+                    UPDATE perfumes
+                    SET stock_quantity = stock_quantity - ?,
+                        reserved_quantity = reserved_quantity + ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (deduct_q, reserve_q, now_str, perfume_id),
+                )
+            elif deduct_q > 0:
                 conn.execute(
                     "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
-                    (needed_qty, now_str, perfume_id),
+                    (deduct_q, now_str, perfume_id),
                 )
-            else:
+            elif reserve_q > 0:
                 conn.execute(
                     "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
-                    (needed_qty, now_str, perfume_id),
+                    (reserve_q, now_str, perfume_id),
                 )
 
         default_name = "Commande manuelle" if status == "pending" else "Vente directe"
@@ -1357,8 +1415,9 @@ def create_manual_order(
         conn.execute("UPDATE orders SET order_code = ? WHERE id = ?", (code, oid))
 
         deducted_records: list[tuple[int, str, int]] = []
-        for perfume_id, p, quantity, unit_selling_cents, unit_buy in resolved_items:
-            paid_qty = quantity if is_fully_paid else 0
+        for (perfume_id, p, quantity, unit_selling_cents, unit_buy, _), paid_qty in zip(
+            resolved_items, item_effective_paid
+        ):
             item_cur = conn.execute(
                 """
                 INSERT INTO order_items (
@@ -1378,8 +1437,8 @@ def create_manual_order(
                     unit_buy,
                 ),
             )
-            if is_fully_paid:
-                deducted_records.append((int(item_cur.lastrowid), p["name"], quantity))
+            if paid_qty > 0:
+                deducted_records.append((int(item_cur.lastrowid), p["name"], paid_qty))
 
         if paid_now > 0:
             pay_cur = conn.execute(
@@ -1395,7 +1454,7 @@ def create_manual_order(
                     now_str,
                 ),
             )
-            if is_fully_paid and deducted_records:
+            if deducted_records:
                 _record_payment_items_in_tx(conn, int(pay_cur.lastrowid), deducted_records)
         return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone())
 

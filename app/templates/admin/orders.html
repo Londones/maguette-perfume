@@ -24,14 +24,18 @@
               {% endfor %}
             </select>
           </div>
-          <div style="display:flex; gap:8px; align-items:flex-end;">
+          <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
             <div class="field" style="flex:1; min-width:72px;">
               <label>Qté *</label>
               <input type="number" name="quantity" class="input manual-qty-input" min="1" value="1" required>
             </div>
-            <div class="field" style="flex:1.4; min-width:96px;">
+            <div class="field" style="flex:1.3; min-width:96px;">
               <label>Prix unit. (€) *</label>
               <input type="number" step="0.01" min="0" name="unit_selling_euros" class="input manual-price-input" required placeholder="50">
+            </div>
+            <div class="field manual-paid-qty-wrap" style="flex:1; min-width:82px; display:none;">
+              <label>Déjà payé</label>
+              <input type="number" name="paid_quantity" class="input manual-paid-qty-input" min="0" max="1" value="0">
             </div>
             <button type="button" class="btn btn-outline btn-sm remove-manual-row-btn" title="Retirer ce parfum" style="display:none; margin-bottom:2px;">Retirer</button>
           </div>
@@ -65,7 +69,14 @@
 
     <div class="field" id="manual-paid-euros-wrap" style="display:none;">
       <label for="ds-paid-euros">Montant encaissé maintenant (€)</label>
-      <input type="number" step="0.01" min="0" id="ds-paid-euros" name="paid_euros" class="input" placeholder="Ex : 30">
+      <input type="number" step="0.01" min="0" id="ds-paid-euros" name="paid_euros" class="input" placeholder="Auto selon parfums payés ou montant libre">
+    </div>
+
+    <div class="field" id="manual-auto-expire-wrap" style="display:none;">
+      <label style="display:flex; align-items:center; gap:8px; font-weight:500; cursor:pointer;">
+        <input type="checkbox" id="ds-auto-expire" name="auto_expire" value="1">
+        <span>Appliquer l'expiration automatique ({{ reservation_hours }}h)</span>
+      </label>
     </div>
 
     <div class="grid-2">
