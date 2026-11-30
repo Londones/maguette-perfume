@@ -10,7 +10,12 @@
   <div class="kpi-card">
     <div class="kpi-label">Chiffre d'affaires</div>
     <div class="kpi-value">{{ stats.revenue_cents | euros }}</div>
-    <div class="kpi-sub">{{ stats.paid_count }} vente(s) confirmée(s)</div>
+    <div class="kpi-sub">
+      Encaissé : {{ stats.collected_cents | euros }}
+      {% if stats.remaining_cents > 0 %}
+        &middot; Reste : <strong>{{ stats.remaining_cents | euros }}</strong>
+      {% endif %}
+    </div>
   </div>
   <div class="kpi-card">
     <div class="kpi-label">Bénéfice net</div>
@@ -117,6 +122,38 @@
     </div>
   </div>
 </section>
+
+{% if partial_orders %}
+<section class="stack-list" style="margin-bottom:20px;">
+  <div class="row-between">
+    <h2 class="section-title" style="margin:0;">Paiements partiels (reste à encaisser)</h2>
+    <a href="/admin/commandes?statut=partial" class="btn btn-secondary btn-sm">Voir tout</a>
+  </div>
+  {% for o in partial_orders %}
+  <article class="card stack-list">
+    <div class="row-between">
+      <div>
+        <span class="badge badge-plum">Partiellement payée</span>
+        <strong style="margin-left:6px;">{{ o.order_code }}</strong>
+        <div style="font-weight:600; margin-top:4px;">{{ o.customer_name }}</div>
+        <div class="perfume-meta">{{ o.customer_phone or "Sans téléphone" }} &middot; {{ o.created_at | dt_fr }}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:0.78rem; color:var(--ink-muted);">Reste à encaisser</div>
+        <strong style="font-family:var(--font-serif); font-size:1.3rem; color:var(--warn-text);">{{ o.remaining_cents | euros }}</strong>
+        <div class="perfume-meta">Encaissé : {{ o.paid_cents | euros }} / {{ o.total_selling_cents | euros }}</div>
+      </div>
+    </div>
+    <div class="action-row">
+      {% if o.whatsapp_url %}
+      <a href="{{ o.whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-soft btn-sm">WhatsApp</a>
+      {% endif %}
+      <a href="/admin/commandes/{{ o.id }}" class="btn btn-primary btn-sm">Encaisser le solde / Modifier</a>
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
 
 <section class="stack-list">
   <div class="row-between">

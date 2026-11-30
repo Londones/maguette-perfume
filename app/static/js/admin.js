@@ -16,7 +16,11 @@
     let total = 0;
     for (const inp of itemInputs) {
       const unit = parseFloat((inp.value || "0").replace(",", ".")) || 0;
-      const qty = parseInt(inp.dataset.qty || "1", 10) || 1;
+      const qtyInputId = inp.dataset.qtyInput;
+      const qtyInputEl = qtyInputId ? document.getElementById(qtyInputId) : null;
+      const qty = qtyInputEl
+        ? Math.max(0, parseInt(qtyInputEl.value || "0", 10) || 0)
+        : (parseInt(inp.dataset.qty || "1", 10) || 1);
       total += unit * qty;
     }
     liveTotalEl.textContent = formatEuros(Math.round(total * 100) / 100);
@@ -41,12 +45,17 @@
   for (const inp of itemInputs) {
     inp.addEventListener("input", recalcOrderTotals);
   }
+  for (const qInp of document.querySelectorAll(".item-qty-input")) {
+    qInp.addEventListener("input", recalcOrderTotals);
+  }
 
-  // 2. Direct sale panel & auto-fill price
+  // 2. Direct sale & add-item auto-fill price
   const toggleDirectBtn = document.getElementById("toggle-direct-sale-btn");
   const directPanel = document.getElementById("direct-sale-panel");
   const dsPerfume = document.getElementById("ds-perfume");
   const dsPrice = document.getElementById("ds-price");
+  const addItemPerfume = document.getElementById("add-item-perfume");
+  const addItemPrice = document.getElementById("add-item-price");
 
   toggleDirectBtn?.addEventListener("click", () => {
     if (!directPanel) return;
@@ -58,6 +67,13 @@
     const opt = dsPerfume.options[dsPerfume.selectedIndex];
     if (opt && opt.dataset.defaultPrice && dsPrice) {
       dsPrice.value = opt.dataset.defaultPrice;
+    }
+  });
+
+  addItemPerfume?.addEventListener("change", () => {
+    const opt = addItemPerfume.options[addItemPerfume.selectedIndex];
+    if (opt && opt.dataset.defaultPrice && addItemPrice) {
+      addItemPrice.value = opt.dataset.defaultPrice;
     }
   });
 

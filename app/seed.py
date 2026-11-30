@@ -274,6 +274,7 @@ INITIAL_PERFUMES = [
 
 MIGRATION_HISTORICAL_V2 = "001_split_historical_orders_v2"
 MIGRATION_RETAIL_PRICES = "002_add_retail_price_cents"
+MIGRATION_PAYMENTS_V3 = "003_add_payments_and_order_editing"
 
 # Two historical confirmed orders before the website launched (11 bottles total)
 HISTORICAL_ORDERS = [
@@ -331,9 +332,9 @@ def insert_historical_orders(conn, now_str: str) -> None:
             """
             INSERT INTO orders (
                 order_code, customer_name, customer_phone, customer_note,
-                status, total_selling_cents, total_buying_cents,
+                status, total_selling_cents, total_buying_cents, paid_cents,
                 is_historical, created_at, confirmed_at
-            ) VALUES (?, ?, '', ?, 'paid', ?, ?, 1, ?, ?)
+            ) VALUES (?, ?, '', ?, 'paid', ?, ?, ?, 1, ?, ?)
             """,
             (
                 code,
@@ -341,6 +342,7 @@ def insert_historical_orders(conn, now_str: str) -> None:
                 spec["customer_note"],
                 total_sell,
                 total_buy,
+                total_sell,
                 now_str,
                 now_str,
             ),
@@ -357,6 +359,15 @@ def insert_historical_orders(conn, now_str: str) -> None:
                 """,
                 (order_id, pid, name, brand, vol, qty, sell_c, buy_c),
             )
+
+        conn.execute(
+            """
+            INSERT INTO order_payments (
+                order_id, amount_cents, payment_method, note, paid_at
+            ) VALUES (?, ?, 'especes', 'Paiement historique', ?)
+            """,
+            (order_id, total_sell, now_str),
+        )
 
 
 def seed_initial_data() -> None:
@@ -401,4 +412,8 @@ def seed_initial_data() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
             (MIGRATION_RETAIL_PRICES, now_str),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+            (MIGRATION_PAYMENTS_V3, now_str),
         )

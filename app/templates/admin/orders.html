@@ -45,12 +45,27 @@
       </div>
     </div>
 
+    <div class="grid-2">
+      <div class="field">
+        <label for="ds-payment-method">Moyen de paiement</label>
+        <select id="ds-payment-method" name="payment_method" class="select">
+          {% for code, label in payment_methods %}
+          <option value="{{ code }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="ds-paid-euros">Montant encaissé maintenant (€, vide = total)</label>
+        <input type="number" step="0.01" min="0" id="ds-paid-euros" name="paid_euros" class="input" placeholder="Laisser vide si tout payé">
+      </div>
+    </div>
+
     <div class="field">
       <label for="ds-note">Remarque (facultatif)</label>
       <input type="text" id="ds-note" name="customer_note" class="input" placeholder="Remise en main propre">
     </div>
 
-    <button type="submit" class="btn btn-ok">Enregistrer comme payée</button>
+    <button type="submit" class="btn btn-ok">Enregistrer la vente</button>
   </form>
 </section>
 
@@ -68,7 +83,7 @@
   </form>
 
   <div class="chips-scroll">
-    {% set tabs = [('all', 'Toutes'), ('pending', 'En attente'), ('paid', 'Payées'), ('cancelled', 'Annulées'), ('expired', 'Expirées')] %}
+    {% set tabs = [('all', 'Toutes'), ('pending', 'En attente'), ('partial', 'Partielles'), ('paid', 'Payées'), ('cancelled', 'Annulées'), ('expired', 'Expirées')] %}
     {% for key, label in tabs %}
     <a href="/admin/commandes?statut={{ key }}{% if search %}&q={{ search | urlencode }}{% endif %}"
        class="chip {% if status_filter == key %}active{% endif %}">{{ label }}</a>
@@ -84,6 +99,8 @@
         <div>
           {% if o.status == 'paid' %}
             <span class="badge badge-ok">{{ o.status | status_fr }}</span>
+          {% elif o.status == 'partial' %}
+            <span class="badge badge-plum">{{ o.status | status_fr }}</span>
           {% elif o.status == 'pending' %}
             <span class="badge badge-warn">{{ o.status | status_fr }}</span>
           {% else %}
@@ -97,7 +114,13 @@
         </div>
         <div style="text-align:right;">
           <strong style="font-family:var(--font-serif); font-size:1.25rem;">{{ o.total_selling_cents | euros }}</strong>
+          {% if o.status == 'partial' %}
+          <div class="perfume-meta" style="color:var(--warn-text); font-weight:600;">
+            Encaissé : {{ o.paid_cents | euros }} &middot; Reste : {{ o.remaining_cents | euros }}
+          </div>
+          {% else %}
           <div class="perfume-meta">Marge : {{ (o.total_selling_cents - o.total_buying_cents) | euros }}</div>
+          {% endif %}
         </div>
       </div>
 
@@ -108,7 +131,9 @@
       </div>
 
       <div class="action-row">
-        <a href="/admin/commandes/{{ o.id }}" class="btn btn-secondary btn-sm">Gérer / Modifier les prix</a>
+        <a href="/admin/commandes/{{ o.id }}" class="btn btn-secondary btn-sm">
+          {% if o.status == 'partial' %}Encaisser / Modifier{% else %}Gérer / Modifier{% endif %}
+        </a>
         {% if o.whatsapp_url %}
         <a href="{{ o.whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-soft btn-sm">WhatsApp</a>
         {% endif %}

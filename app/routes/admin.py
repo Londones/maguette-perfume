@@ -25,13 +25,16 @@ from app.auth import (
 )
 from app.config import get_settings
 from app.database import (
+    PAYMENT_METHODS,
     StockError,
+    add_order_item,
     adjust_perfume_stock,
     cancel_order,
     confirm_order_payment,
     count_push_subscriptions,
     create_direct_sale,
     create_perfume,
+    delete_order_payment,
     delete_perfume,
     delete_push_subscription,
     get_dashboard_analytics,
@@ -40,8 +43,12 @@ from app.database import (
     get_perfume,
     list_admin_perfumes,
     list_all_brands,
+    list_order_payments,
     list_orders,
+    record_order_payment,
+    update_order_customer,
     update_order_item_prices,
+    update_order_items,
     update_perfume,
     upsert_push_subscription,
 )
@@ -192,6 +199,7 @@ def admin_dashboard(request: Request) -> HTMLResponse:
     stats = get_dashboard_stats()
     analytics = get_dashboard_analytics()
     pending_orders = [_enrich_order_links(o) for o in list_orders(status_filter="pending")]
+    partial_orders = [_enrich_order_links(o) for o in list_orders(status_filter="partial")]
     _, vapid_public_key = ensure_vapid_keys()
     push_count = count_push_subscriptions()
     flash = request.query_params.get("msg", "")
@@ -205,6 +213,7 @@ def admin_dashboard(request: Request) -> HTMLResponse:
             "stats": stats,
             "analytics": analytics,
             "pending_orders": pending_orders,
+            "partial_orders": partial_orders,
             "vapid_public_key": vapid_public_key,
             "push_count": push_count,
             "flash": flash,
@@ -235,6 +244,7 @@ def admin_orders(request: Request) -> HTMLResponse:
             "active_nav": "orders",
             "orders": orders,
             "perfumes": perfumes,
+            "payment_methods": PAYMENT_METHODS,
             "status_filter": status,
             "search": q,
             "flash": flash,
@@ -256,6 +266,11 @@ async def admin_direct_sale(request: Request) -> RedirectResponse:
         unit_price_cents = _parse_euro_to_cents(
             str(form.get("unit_selling_euros", "")), "Prix de vente unitaire"
         )
+        payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
+        paid_raw = str(form.get("paid_euros", "")).strip()
+        initial_paid_cents = (
+            _parse_euro_to_cents(paid_raw, "Montant encaissé") if paid_raw else None
+        )
         customer_name = str(form.get("customer_name", "Vente directe")).strip()
         customer_phone = str(form.get("customer_phone", "")).strip()
         customer_note = str(form.get("customer_note", "")).strip()
@@ -266,6 +281,8 @@ async def admin_direct_sale(request: Request) -> RedirectResponse:
             perfume_id=perfume_id,
             quantity=quantity,
             unit_selling_cents=unit_price_cents,
+            payment_method=payment_method,
+            initial_paid_cents=initial_paid_cents,
         )
         return RedirectResponse(
             url=f"/admin/commandes/{order['id']}?msg={quote('Vente enregistrée.')}",
@@ -289,7 +306,12 @@ def admin_order_detail(request: Request, order_id: int) -> HTMLResponse:
         raise HTTPException(status_code=404, detail="Commande introuvable.")
     order, items = res
     order["items"] = items
+    order["remaining_cents"] = max(
+        0, int(order["total_selling_cents"]) - int(order.get("paid_cents") or 0)
+    )
     _enrich_order_links(order)
+    payments = list_order_payments(order_id)
+    available_perfumes = list_admin_perfumes(stock_filter="in_stock", sort="brand")
     flash = request.query_params.get("msg", "")
     error = request.query_params.get("err", "")
 
@@ -300,10 +322,152 @@ def admin_order_detail(request: Request, order_id: int) -> HTMLResponse:
             "active_nav": "orders",
             "order": order,
             "items": items,
+            "payments": payments,
+            "payment_methods": PAYMENT_METHODS,
+            "available_perfumes": available_perfumes,
             "flash": flash,
             "error": error,
         },
     )
+
+
+@router.post("/commandes/{order_id}/infos")
+async def admin_update_order_infos(request: Request, order_id: int) -> RedirectResponse:
+    auth = _require_admin(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+
+    form = await request.form()
+    try:
+        update_order_customer(
+            order_id,
+            customer_name=str(form.get("customer_name", "")),
+            customer_phone=str(form.get("customer_phone", "")),
+            customer_note=str(form.get("customer_note", "")),
+        )
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?msg={quote('Informations client mises à jour.')}",
+            status_code=303,
+        )
+    except StockError as exc:
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?err={quote(str(exc))}",
+            status_code=303,
+        )
+
+
+@router.post("/commandes/{order_id}/articles")
+async def admin_update_order_articles(request: Request, order_id: int) -> RedirectResponse:
+    auth = _require_admin(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+
+    form = await request.form()
+    try:
+        updates: dict[int, dict[str, int]] = {}
+        for key, value in form.items():
+            if not isinstance(value, str):
+                continue
+            if key.startswith("item_price_"):
+                try:
+                    iid = int(key.removeprefix("item_price_"))
+                except ValueError:
+                    continue
+                if value.strip():
+                    updates.setdefault(iid, {})["unit_selling_cents"] = _parse_euro_to_cents(
+                        value, "Prix de vente"
+                    )
+            elif key.startswith("item_qty_"):
+                try:
+                    iid = int(key.removeprefix("item_qty_"))
+                    qty = int(value.strip())
+                except ValueError as exc:
+                    raise StockError("Quantité invalide.") from exc
+                updates.setdefault(iid, {})["quantity"] = qty
+        if not updates:
+            raise StockError("Aucune modification à enregistrer.")
+        update_order_items(order_id, updates)
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?msg={quote('Articles et totaux mis à jour.')}",
+            status_code=303,
+        )
+    except StockError as exc:
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?err={quote(str(exc))}",
+            status_code=303,
+        )
+
+
+@router.post("/commandes/{order_id}/articles/ajouter")
+async def admin_add_order_article(request: Request, order_id: int) -> RedirectResponse:
+    auth = _require_admin(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+
+    form = await request.form()
+    try:
+        perfume_id = int(form.get("perfume_id", "0"))
+        quantity = int(form.get("quantity", "1"))
+        unit_price_cents = _parse_euro_to_cents(
+            str(form.get("unit_selling_euros", "")), "Prix de vente unitaire"
+        )
+        add_order_item(order_id, perfume_id, quantity, unit_price_cents)
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?msg={quote('Article ajouté à la commande.')}",
+            status_code=303,
+        )
+    except (ValueError, StockError) as exc:
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?err={quote(str(exc))}",
+            status_code=303,
+        )
+
+
+@router.post("/commandes/{order_id}/paiements")
+async def admin_record_payment(request: Request, order_id: int) -> RedirectResponse:
+    auth = _require_admin(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+
+    form = await request.form()
+    try:
+        amount_cents = _parse_euro_to_cents(str(form.get("amount_euros", "")), "Montant encaissé")
+        payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
+        note = str(form.get("note", "")).strip()
+        order = record_order_payment(order_id, amount_cents, payment_method=payment_method, note=note)
+        msg = (
+            "Paiement complet enregistré."
+            if order["status"] == "paid"
+            else "Encaissement partiel enregistré."
+        )
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?msg={quote(msg)}",
+            status_code=303,
+        )
+    except StockError as exc:
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?err={quote(str(exc))}",
+            status_code=303,
+        )
+
+
+@router.post("/commandes/{order_id}/paiements/{payment_id}/supprimer")
+def admin_delete_payment(request: Request, order_id: int, payment_id: int) -> RedirectResponse:
+    auth = _require_admin(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+
+    try:
+        delete_order_payment(order_id, payment_id)
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?msg={quote('Encaissement supprimé.')}",
+            status_code=303,
+        )
+    except StockError as exc:
+        return RedirectResponse(
+            url=f"/admin/commandes/{order_id}?err={quote(str(exc))}",
+            status_code=303,
+        )
 
 
 @router.post("/commandes/{order_id}/prix")
@@ -343,7 +507,12 @@ async def admin_confirm_order(request: Request, order_id: int) -> RedirectRespon
 
     try:
         prices = _extract_prices_from_form(form)
-        confirm_order_payment(order_id, prices_by_item_id=prices or None)
+        payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
+        confirm_order_payment(
+            order_id,
+            prices_by_item_id=prices or None,
+            payment_method=payment_method,
+        )
         return RedirectResponse(
             url=f"{next_url}{sep}msg={quote('Paiement confirmé et stock mis à jour.')}",
             status_code=303,

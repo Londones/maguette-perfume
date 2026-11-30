@@ -46,10 +46,23 @@ def format_dt_fr(iso_str: str | None) -> str:
 def status_label(status: str) -> str:
     return {
         "pending": "En attente",
+        "partial": "Partiellement payée",
         "paid": "Payée",
         "cancelled": "Annulée",
         "expired": "Expirée",
     }.get(status, status)
+
+
+def payment_method_label(method: str) -> str:
+    return {
+        "especes": "Espèces",
+        "virement": "Virement",
+        "wero": "Wero / Paylib",
+        "lydia": "Lydia / Sumeria",
+        "carte": "Carte bancaire",
+        "cheque": "Chèque",
+        "autre": "Autre",
+    }.get(method, method)
 
 
 def gender_label(gender: str) -> str:
@@ -65,3 +78,4 @@ templates.env.filters["euros_input"] = format_euros_input
 templates.env.filters["dt_fr"] = format_dt_fr
 templates.env.filters["status_fr"] = status_label
 templates.env.filters["gender_fr"] = gender_label
+templates.env.filters["payment_fr"] = payment_method_label

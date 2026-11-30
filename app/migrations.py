@@ -7,6 +7,7 @@ from app.database import iso_utc, utc_now, write_tx
 from app.seed import (
     INITIAL_PERFUMES,
     MIGRATION_HISTORICAL_V2,
+    MIGRATION_PAYMENTS_V3,
     MIGRATION_RETAIL_PRICES,
     insert_historical_orders,
 )
@@ -18,19 +19,6 @@ def run_migrations() -> None:
     """Apply pending database migrations atomically."""
     now_str = iso_utc(utc_now())
     with write_tx() as conn:
-        applied_v1 = conn.execute(
-            "SELECT 1 FROM schema_migrations WHERE id = ?",
-            (MIGRATION_HISTORICAL_V2,),
-        ).fetchone()
-        if applied_v1 is None:
-            conn.execute("DELETE FROM orders WHERE is_historical = 1")
-            insert_historical_orders(conn, now_str)
-            conn.execute(
-                "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
-                (MIGRATION_HISTORICAL_V2, now_str),
-            )
-            logger.info("Migration %s appliquée avec succès.", MIGRATION_HISTORICAL_V2)
-
         applied_v2 = conn.execute(
             "SELECT 1 FROM schema_migrations WHERE id = ?",
             (MIGRATION_RETAIL_PRICES,),
@@ -58,3 +46,81 @@ def run_migrations() -> None:
                 (MIGRATION_RETAIL_PRICES, now_str),
             )
             logger.info("Migration %s appliquée avec succès.", MIGRATION_RETAIL_PRICES)
+
+        applied_v3 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE id = ?",
+            (MIGRATION_PAYMENTS_V3,),
+        ).fetchone()
+        if applied_v3 is None:
+            order_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(orders)").fetchall()
+            }
+            if "paid_cents" not in order_cols:
+                conn.execute(
+                    "ALTER TABLE orders ADD COLUMN paid_cents INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_id INTEGER NOT NULL,
+                    amount_cents INTEGER NOT NULL,
+                    payment_method TEXT NOT NULL DEFAULT 'especes',
+                    note TEXT NOT NULL DEFAULT '',
+                    paid_at TEXT NOT NULL,
+                    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_order_payments_order_id ON order_payments(order_id)"
+            )
+
+            paid_orders = conn.execute(
+                """
+                SELECT id, total_selling_cents, created_at, confirmed_at
+                FROM orders
+                WHERE status = 'paid'
+                """
+            ).fetchall()
+            for o in paid_orders:
+                oid = int(o["id"])
+                total_sell = int(o["total_selling_cents"])
+                conn.execute(
+                    "UPDATE orders SET paid_cents = ? WHERE id = ?",
+                    (total_sell, oid),
+                )
+                has_payment = conn.execute(
+                    "SELECT 1 FROM order_payments WHERE order_id = ? LIMIT 1",
+                    (oid,),
+                ).fetchone()
+                if has_payment is None and total_sell > 0:
+                    paid_at = o["confirmed_at"] or o["created_at"] or now_str
+                    conn.execute(
+                        """
+                        INSERT INTO order_payments (
+                            order_id, amount_cents, payment_method, note, paid_at
+                        ) VALUES (?, ?, 'especes', 'Paiement initial', ?)
+                        """,
+                        (oid, total_sell, paid_at),
+                    )
+
+            conn.execute(
+                "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+                (MIGRATION_PAYMENTS_V3, now_str),
+            )
+            logger.info("Migration %s appliquée avec succès.", MIGRATION_PAYMENTS_V3)
+
+        applied_v1 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE id = ?",
+            (MIGRATION_HISTORICAL_V2,),
+        ).fetchone()
+        if applied_v1 is None:
+            conn.execute("DELETE FROM orders WHERE is_historical = 1")
+            insert_historical_orders(conn, now_str)
+            conn.execute(
+                "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+                (MIGRATION_HISTORICAL_V2, now_str),
+            )
+            logger.info("Migration %s appliquée avec succès.", MIGRATION_HISTORICAL_V2)

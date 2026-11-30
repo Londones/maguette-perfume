@@ -14,6 +14,18 @@ class StockError(Exception):
     """Raised when an action violates stock or order state constraints."""
 
 
+PAYMENT_METHODS: list[tuple[str, str]] = [
+    ("especes", "Espèces"),
+    ("virement", "Virement"),
+    ("wero", "Wero / Paylib"),
+    ("lydia", "Lydia / Sumeria"),
+    ("carte", "Carte bancaire"),
+    ("cheque", "Chèque"),
+    ("autre", "Autre"),
+]
+VALID_PAYMENT_METHOD_KEYS = {k for k, _ in PAYMENT_METHODS}
+
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -122,6 +134,7 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'pending',
                 total_selling_cents INTEGER NOT NULL DEFAULT 0,
                 total_buying_cents INTEGER NOT NULL DEFAULT 0,
+                paid_cents INTEGER NOT NULL DEFAULT 0,
                 is_historical INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 expires_at TEXT,
@@ -143,6 +156,16 @@ def init_db() -> None:
                 FOREIGN KEY (perfume_id) REFERENCES perfumes(id) ON DELETE SET NULL
             );
 
+            CREATE TABLE IF NOT EXISTS order_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                payment_method TEXT NOT NULL DEFAULT 'especes',
+                note TEXT NOT NULL DEFAULT '',
+                paid_at TEXT NOT NULL,
+                FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS push_subscriptions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 endpoint TEXT NOT NULL UNIQUE,
@@ -160,6 +183,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_perfumes_brand ON perfumes(brand);
             CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
             CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
+            CREATE INDEX IF NOT EXISTS idx_order_payments_order_id ON order_payments(order_id);
             """
         )
     finally:
@@ -616,89 +640,418 @@ def _apply_item_prices_in_tx(
     )
 
 
+def _recompute_order_totals_and_status(
+    conn: sqlite3.Connection,
+    order_id: int,
+    now_str: str,
+) -> dict[str, Any]:
+    """Recalculate order totals from items & payments and keep partial/paid status consistent."""
+    totals = conn.execute(
+        """
+        SELECT
+            COALESCE(SUM(quantity * unit_selling_cents), 0) AS total_selling_cents,
+            COALESCE(SUM(quantity * unit_buying_cents), 0) AS total_buying_cents
+        FROM order_items
+        WHERE order_id = ?
+        """,
+        (order_id,),
+    ).fetchone()
+    paid_row = conn.execute(
+        "SELECT COALESCE(SUM(amount_cents), 0) AS paid_cents FROM order_payments WHERE order_id = ?",
+        (order_id,),
+    ).fetchone()
+
+    total_sell = int(totals["total_selling_cents"])
+    total_buy = int(totals["total_buying_cents"])
+    paid_cents = int(paid_row["paid_cents"])
+
+    order = conn.execute("SELECT status, confirmed_at FROM orders WHERE id = ?", (order_id,)).fetchone()
+    status = order["status"]
+    confirmed_at = order["confirmed_at"]
+
+    if status in ("partial", "paid"):
+        if paid_cents >= total_sell and total_sell > 0:
+            status = "paid"
+            if not confirmed_at:
+                confirmed_at = now_str
+        else:
+            status = "partial"
+
+    conn.execute(
+        """
+        UPDATE orders
+        SET total_selling_cents = ?,
+            total_buying_cents = ?,
+            paid_cents = ?,
+            status = ?,
+            confirmed_at = ?
+        WHERE id = ?
+        """,
+        (total_sell, total_buy, paid_cents, status, confirmed_at, order_id),
+    )
+    return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
+
+
+def _deduct_stock_for_order_in_tx(
+    conn: sqlite3.Connection,
+    order_id: int,
+    status: str,
+    now_str: str,
+) -> None:
+    """Deduct physical stock (and release reservation if pending) when an order receives payment."""
+    items = conn.execute("SELECT * FROM order_items WHERE order_id = ?", (order_id,)).fetchall()
+    if status == "pending":
+        for it in items:
+            if it["perfume_id"] is not None:
+                pid = int(it["perfume_id"])
+                qty = int(it["quantity"])
+                p = conn.execute(
+                    "SELECT stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)
+                ).fetchone()
+                if p is not None:
+                    conn.execute(
+                        """
+                        UPDATE perfumes
+                        SET stock_quantity = MAX(0, stock_quantity - ?),
+                            reserved_quantity = MAX(0, reserved_quantity - ?),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (qty, qty, now_str, pid),
+                    )
+    elif status == "expired":
+        for it in items:
+            if it["perfume_id"] is None:
+                raise StockError(f"Le parfum {it['perfume_name']} a ete supprime du catalogue.")
+            pid = int(it["perfume_id"])
+            qty = int(it["quantity"])
+            p = conn.execute(
+                "SELECT name, stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)
+            ).fetchone()
+            if p is None:
+                raise StockError(f"Le parfum {it['perfume_name']} n'existe plus.")
+            avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
+            if avail < qty:
+                raise StockError(
+                    f"Stock insuffisant pour confirmer {p['name']} apres expiration ({avail} disponible)."
+                )
+        for it in items:
+            conn.execute(
+                """
+                UPDATE perfumes
+                SET stock_quantity = stock_quantity - ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (int(it["quantity"]), now_str, int(it["perfume_id"])),
+            )
+
+
 def update_order_item_prices(order_id: int, prices_by_item_id: dict[int, int]) -> dict[str, Any]:
-    """Update per-item selling prices on an order and recalculate total_selling_cents."""
+    """Update per-item selling prices on an order and recalculate totals/status."""
+    now_str = iso_utc(utc_now())
     with write_tx() as conn:
         order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
         if order is None:
             raise StockError("Commande introuvable.")
         _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
-        updated = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-        return dict(updated)
+        return _recompute_order_totals_and_status(conn, order_id, now_str)
 
 
 def confirm_order_payment(
     order_id: int,
     prices_by_item_id: dict[int, int] | None = None,
+    payment_method: str = "especes",
 ) -> dict[str, Any]:
-    """Mark order paid (optionally updating selling prices first) and permanently deduct stock."""
+    """Mark order fully paid (recording remaining balance) and permanently deduct stock."""
+    if payment_method not in VALID_PAYMENT_METHOD_KEYS:
+        raise StockError("Moyen de paiement invalide.")
     now_str = iso_utc(utc_now())
     with write_tx() as conn:
         order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
         if order is None:
             raise StockError("Commande introuvable.")
         status = order["status"]
-        if status == "paid":
-            _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
-            updated = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-            return dict(updated)
         if status == "cancelled":
             raise StockError("Impossible de confirmer une commande deja annulee.")
 
-        items = conn.execute("SELECT * FROM order_items WHERE order_id = ?", (order_id,)).fetchall()
-        if status == "pending":
-            for it in items:
-                if it["perfume_id"] is not None:
-                    pid = int(it["perfume_id"])
-                    qty = int(it["quantity"])
-                    p = conn.execute("SELECT stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)).fetchone()
-                    if p is not None:
-                        conn.execute(
-                            """
-                            UPDATE perfumes
-                            SET stock_quantity = MAX(0, stock_quantity - ?),
-                                reserved_quantity = MAX(0, reserved_quantity - ?),
-                                updated_at = ?
-                            WHERE id = ?
-                            """,
-                            (qty, qty, now_str, pid),
-                        )
-        elif status == "expired":
-            # Verify enough unreserved stock remains before late confirmation
-            for it in items:
+        if status in ("pending", "expired"):
+            _deduct_stock_for_order_in_tx(conn, order_id, status, now_str)
+            conn.execute(
+                "UPDATE orders SET status = 'partial', expires_at = NULL WHERE id = ?",
+                (order_id,),
+            )
+
+        _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
+        updated = _recompute_order_totals_and_status(conn, order_id, now_str)
+        remaining = max(0, int(updated["total_selling_cents"]) - int(updated["paid_cents"]))
+        if remaining > 0:
+            conn.execute(
+                """
+                INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (order_id, remaining, payment_method, "Paiement complet", now_str),
+            )
+            updated = _recompute_order_totals_and_status(conn, order_id, now_str)
+        return updated
+
+
+def record_order_payment(
+    order_id: int,
+    amount_cents: int,
+    payment_method: str = "especes",
+    note: str = "",
+) -> dict[str, Any]:
+    """Record a partial or full payment on a pending, expired, or partial order."""
+    if amount_cents <= 0:
+        raise StockError("Le montant encaisse doit etre superieur a zero.")
+    if payment_method not in VALID_PAYMENT_METHOD_KEYS:
+        raise StockError("Moyen de paiement invalide.")
+    now_str = iso_utc(utc_now())
+
+    with write_tx() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if order is None:
+            raise StockError("Commande introuvable.")
+        status = order["status"]
+        if status == "cancelled":
+            raise StockError("Impossible d'encaisser une commande annulee.")
+        if status == "paid":
+            raise StockError("Cette commande est deja entierement payee.")
+
+        remaining = max(0, int(order["total_selling_cents"]) - int(order["paid_cents"]))
+        if remaining > 0 and amount_cents > remaining:
+            raise StockError(
+                f"Le montant depasse le reste a encaisser ({remaining / 100:.2f} €)."
+            )
+
+        if status in ("pending", "expired"):
+            _deduct_stock_for_order_in_tx(conn, order_id, status, now_str)
+            conn.execute(
+                "UPDATE orders SET status = 'partial', expires_at = NULL WHERE id = ?",
+                (order_id,),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (order_id, amount_cents, payment_method, note.strip(), now_str),
+        )
+        return _recompute_order_totals_and_status(conn, order_id, now_str)
+
+
+def delete_order_payment(order_id: int, payment_id: int) -> dict[str, Any]:
+    """Remove a recorded payment from an order and recompute status."""
+    now_str = iso_utc(utc_now())
+    with write_tx() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if order is None:
+            raise StockError("Commande introuvable.")
+        if order["status"] == "cancelled":
+            raise StockError("Impossible de modifier les paiements d'une commande annulee.")
+        cur = conn.execute(
+            "DELETE FROM order_payments WHERE id = ? AND order_id = ?",
+            (payment_id, order_id),
+        )
+        if cur.rowcount == 0:
+            raise StockError("Encaissement introuvable.")
+        return _recompute_order_totals_and_status(conn, order_id, now_str)
+
+
+def update_order_customer(
+    order_id: int,
+    customer_name: str,
+    customer_phone: str,
+    customer_note: str,
+) -> dict[str, Any]:
+    """Edit customer info and note on an existing order."""
+    clean_name = customer_name.strip()
+    if len(clean_name) < 2:
+        raise StockError("Le nom du client doit contenir au moins 2 caracteres.")
+    with write_tx() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if order is None:
+            raise StockError("Commande introuvable.")
+        if order["status"] == "cancelled":
+            raise StockError("Impossible de modifier une commande annulee.")
+        conn.execute(
+            """
+            UPDATE orders
+            SET customer_name = ?, customer_phone = ?, customer_note = ?
+            WHERE id = ?
+            """,
+            (clean_name, customer_phone.strip(), customer_note.strip(), order_id),
+        )
+        return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
+
+
+def update_order_items(
+    order_id: int,
+    updates_by_item_id: dict[int, dict[str, int]],
+) -> dict[str, Any]:
+    """Edit quantities and selling prices of existing items on a pending, partial, or paid order."""
+    now_str = iso_utc(utc_now())
+    with write_tx() as conn:
+        expire_stale_reservations(conn)
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if order is None:
+            raise StockError("Commande introuvable.")
+        status = order["status"]
+        if status not in ("pending", "partial", "paid"):
+            raise StockError("Impossible de modifier les articles d'une commande annulee ou expiree.")
+
+        items = conn.execute(
+            "SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC",
+            (order_id,),
+        ).fetchall()
+        if not items:
+            raise StockError("Aucun article dans cette commande.")
+
+        remaining_lines = 0
+        deltas: list[tuple[sqlite3.Row, int, int]] = []
+        for it in items:
+            iid = int(it["id"])
+            upd = updates_by_item_id.get(iid)
+            new_qty = int(upd["quantity"]) if upd and "quantity" in upd else int(it["quantity"])
+            new_price = (
+                int(upd["unit_selling_cents"])
+                if upd and "unit_selling_cents" in upd
+                else int(it["unit_selling_cents"])
+            )
+            if new_qty < 0:
+                raise StockError("La quantite ne peut pas etre negative.")
+            if new_price < 0:
+                raise StockError("Le prix de vente ne peut pas etre negatif.")
+            if new_qty > 0:
+                remaining_lines += 1
+            deltas.append((it, new_qty, new_price))
+
+        if remaining_lines == 0:
+            raise StockError(
+                "Une commande doit contenir au moins un article. Annulez la commande pour tout retirer."
+            )
+
+        # First validate any stock increases
+        for it, new_qty, _ in deltas:
+            old_qty = int(it["quantity"])
+            diff = new_qty - old_qty
+            if diff > 0:
                 if it["perfume_id"] is None:
                     raise StockError(f"Le parfum {it['perfume_name']} a ete supprime du catalogue.")
-                pid = int(it["perfume_id"])
-                qty = int(it["quantity"])
-                p = conn.execute("SELECT name, stock_quantity, reserved_quantity FROM perfumes WHERE id = ?", (pid,)).fetchone()
+                p = conn.execute(
+                    "SELECT name, stock_quantity, reserved_quantity FROM perfumes WHERE id = ?",
+                    (int(it["perfume_id"]),),
+                ).fetchone()
                 if p is None:
                     raise StockError(f"Le parfum {it['perfume_name']} n'existe plus.")
                 avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
-                if avail < qty:
+                if avail < diff:
                     raise StockError(
-                        f"Stock insuffisant pour confirmer {p['name']} apres expiration ({avail} disponible)."
+                        f"Stock insuffisant pour ajouter {diff}x {p['name']} ({avail} disponible)."
                     )
-            for it in items:
+
+        # Apply stock adjustments and item updates
+        for it, new_qty, new_price in deltas:
+            iid = int(it["id"])
+            old_qty = int(it["quantity"])
+            diff = new_qty - old_qty
+            if diff != 0 and it["perfume_id"] is not None:
+                pid = int(it["perfume_id"])
+                if status == "pending":
+                    conn.execute(
+                        """
+                        UPDATE perfumes
+                        SET reserved_quantity = MAX(0, reserved_quantity + ?), updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (diff, now_str, pid),
+                    )
+                else:  # paid or partial: adjust physical stock directly
+                    conn.execute(
+                        """
+                        UPDATE perfumes
+                        SET stock_quantity = MAX(0, stock_quantity - ?), updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (diff, now_str, pid),
+                    )
+
+            if new_qty == 0:
+                conn.execute("DELETE FROM order_items WHERE id = ?", (iid,))
+            else:
                 conn.execute(
-                    """
-                    UPDATE perfumes
-                    SET stock_quantity = stock_quantity - ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (int(it["quantity"]), now_str, int(it["perfume_id"])),
+                    "UPDATE order_items SET quantity = ?, unit_selling_cents = ? WHERE id = ?",
+                    (new_qty, new_price, iid),
                 )
 
-        _apply_item_prices_in_tx(conn, order_id, prices_by_item_id)
+        return _recompute_order_totals_and_status(conn, order_id, now_str)
+
+
+def add_order_item(
+    order_id: int,
+    perfume_id: int,
+    quantity: int,
+    unit_selling_cents: int,
+) -> dict[str, Any]:
+    """Add a perfume line to an existing pending, partial, or paid order."""
+    if quantity <= 0:
+        raise StockError("La quantite doit etre superieure a zero.")
+    if unit_selling_cents < 0:
+        raise StockError("Le prix de vente ne peut pas etre negatif.")
+    now_str = iso_utc(utc_now())
+
+    with write_tx() as conn:
+        expire_stale_reservations(conn)
+        order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if order is None:
+            raise StockError("Commande introuvable.")
+        status = order["status"]
+        if status not in ("pending", "partial", "paid"):
+            raise StockError("Impossible d'ajouter un article a cette commande.")
+
+        p = conn.execute("SELECT * FROM perfumes WHERE id = ?", (perfume_id,)).fetchone()
+        if p is None:
+            raise StockError("Parfum introuvable.")
+        avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
+        if avail < quantity:
+            raise StockError(f"Stock insuffisant pour {p['name']} ({avail} disponible).")
+
+        if status == "pending":
+            conn.execute(
+                "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
+                (quantity, now_str, perfume_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
+                (quantity, now_str, perfume_id),
+            )
+
         conn.execute(
-            "UPDATE orders SET status = 'paid', confirmed_at = ? WHERE id = ?",
-            (now_str, order_id),
+            """
+            INSERT INTO order_items (
+                order_id, perfume_id, perfume_name, brand, volume_ml,
+                quantity, unit_selling_cents, unit_buying_cents
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                order_id,
+                perfume_id,
+                p["name"],
+                p["brand"],
+                int(p["volume_ml"]),
+                quantity,
+                unit_selling_cents,
+                int(p["buying_price_cents"]),
+            ),
         )
-        updated = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-        return dict(updated)
+        return _recompute_order_totals_and_status(conn, order_id, now_str)
 
 
 def cancel_order(order_id: int) -> dict[str, Any]:
-    """Cancel a pending or paid order and restore/release stock accordingly."""
+    """Cancel a pending, partial, or paid order and restore/release stock accordingly."""
     now_str = iso_utc(utc_now())
     with write_tx() as conn:
         order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -729,7 +1082,7 @@ def cancel_order(order_id: int) -> dict[str, Any]:
                     """,
                     (qty, now_str, pid),
                 )
-            elif status == "paid":
+            elif status in ("paid", "partial"):
                 conn.execute(
                     """
                     UPDATE perfumes
@@ -753,12 +1106,16 @@ def create_direct_sale(
     perfume_id: int,
     quantity: int,
     unit_selling_cents: int,
+    payment_method: str = "especes",
+    initial_paid_cents: int | None = None,
 ) -> dict[str, Any]:
-    """Record an in-person sale directly as paid from the admin panel."""
+    """Record an in-person sale (full or partial payment) from the admin panel."""
     if quantity <= 0:
         raise StockError("La quantite doit etre superieure a zero.")
     if unit_selling_cents < 0:
         raise StockError("Le prix de vente ne peut pas etre negatif.")
+    if payment_method not in VALID_PAYMENT_METHOD_KEYS:
+        raise StockError("Moyen de paiement invalide.")
     now_str = iso_utc(utc_now())
 
     with write_tx() as conn:
@@ -775,6 +1132,15 @@ def create_direct_sale(
         total_sell = unit_selling_cents * quantity
         total_buy = unit_buy * quantity
 
+        paid_now = total_sell if initial_paid_cents is None else int(initial_paid_cents)
+        if paid_now < 0:
+            raise StockError("Le montant encaisse ne peut pas etre negatif.")
+        if total_sell > 0 and paid_now > total_sell:
+            raise StockError("Le montant encaisse depasse le total de la vente.")
+
+        is_fully_paid = paid_now >= total_sell and total_sell > 0
+        initial_status = "paid" if is_fully_paid else "partial"
+
         conn.execute(
             "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
             (quantity, now_str, perfume_id),
@@ -783,19 +1149,21 @@ def create_direct_sale(
             """
             INSERT INTO orders (
                 order_code, customer_name, customer_phone, customer_note,
-                status, total_selling_cents, total_buying_cents,
+                status, total_selling_cents, total_buying_cents, paid_cents,
                 is_historical, created_at, confirmed_at
-            ) VALUES (?, ?, ?, ?, 'paid', ?, ?, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 f"TMP-{now_str}",
                 customer_name.strip() or "Vente directe",
                 customer_phone.strip(),
                 customer_note.strip(),
+                initial_status,
                 total_sell,
                 total_buy,
+                paid_now,
                 now_str,
-                now_str,
+                now_str if is_fully_paid else None,
             ),
         )
         oid = int(cur.lastrowid)
@@ -819,7 +1187,30 @@ def create_direct_sale(
                 unit_buy,
             ),
         )
+        if paid_now > 0:
+            conn.execute(
+                """
+                INSERT INTO order_payments (order_id, amount_cents, payment_method, note, paid_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    oid,
+                    paid_now,
+                    payment_method,
+                    "Paiement complet" if is_fully_paid else "Acompte initial",
+                    now_str,
+                ),
+            )
         return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone())
+
+
+def list_order_payments(order_id: int) -> list[dict[str, Any]]:
+    with read_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC",
+            (order_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def get_order_by_code(order_code: str) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
@@ -879,7 +1270,7 @@ def list_orders(status_filter: str = "", search: str = "") -> list[dict[str, Any
             {where_sql}
             GROUP BY o.id
             ORDER BY
-                CASE o.status WHEN 'pending' THEN 0 ELSE 1 END,
+                CASE o.status WHEN 'pending' THEN 0 WHEN 'partial' THEN 1 ELSE 2 END,
                 o.id DESC
             """,
             params,
@@ -897,6 +1288,9 @@ def list_orders(status_filter: str = "", search: str = "") -> list[dict[str, Any
                 by_order[int(it["order_id"])].append(dict(it))
             for o in orders:
                 o["items"] = by_order.get(int(o["id"]), [])
+                o["remaining_cents"] = max(
+                    0, int(o["total_selling_cents"]) - int(o.get("paid_cents") or 0)
+                )
         return orders
 
 
@@ -908,9 +1302,12 @@ def get_dashboard_stats() -> dict[str, Any]:
             SELECT
                 COALESCE(SUM(total_selling_cents), 0) AS revenue_cents,
                 COALESCE(SUM(total_buying_cents), 0) AS cost_cents,
-                COUNT(*) AS paid_count
+                COALESCE(SUM(paid_cents), 0) AS collected_cents,
+                COUNT(*) AS paid_count,
+                SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) AS partial_count,
+                COALESCE(SUM(CASE WHEN status = 'partial' THEN MAX(0, total_selling_cents - paid_cents) ELSE 0 END), 0) AS remaining_cents
             FROM orders
-            WHERE status = 'paid'
+            WHERE status IN ('paid', 'partial')
             """
         ).fetchone()
         pending = conn.execute(
@@ -953,7 +1350,7 @@ def get_dashboard_stats() -> dict[str, Any]:
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
             JOIN perfumes p ON p.id = oi.perfume_id
-            WHERE o.status = 'paid' AND p.retail_price_cents > 0
+            WHERE o.status IN ('paid', 'partial') AND p.retail_price_cents > 0
             """
         ).fetchone()
 
@@ -975,7 +1372,10 @@ def get_dashboard_stats() -> dict[str, Any]:
             "revenue_cents": rev,
             "cost_cents": cost,
             "profit_cents": rev - cost,
+            "collected_cents": int(paid["collected_cents"]),
+            "remaining_cents": int(paid["remaining_cents"]),
             "paid_count": int(paid["paid_count"]),
+            "partial_count": int(paid["partial_count"] or 0),
             "pending_count": int(pending["pending_count"]),
             "pending_value_cents": int(pending["pending_value_cents"]),
             "available_bottles": int(stock["available_bottles"]),
@@ -1006,7 +1406,7 @@ def get_dashboard_analytics() -> dict[str, Any]:
                 COALESCE(SUM(oi.quantity), 0) AS bottles
             FROM orders o
             LEFT JOIN order_items oi ON oi.order_id = o.id
-            WHERE o.status = 'paid'
+            WHERE o.status IN ('paid', 'partial')
             GROUP BY o.id
             ORDER BY o.id ASC
             """
@@ -1060,7 +1460,7 @@ def get_dashboard_analytics() -> dict[str, Any]:
                 COALESCE(SUM(oi.quantity * oi.unit_selling_cents), 0) AS revenue_cents
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
-            WHERE o.status = 'paid'
+            WHERE o.status IN ('paid', 'partial')
             GROUP BY oi.perfume_name, oi.brand
             ORDER BY quantity DESC, revenue_cents DESC, oi.perfume_name COLLATE NOCASE ASC
             LIMIT 8

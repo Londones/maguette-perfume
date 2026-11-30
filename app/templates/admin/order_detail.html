@@ -6,6 +6,8 @@
   <a href="/admin/commandes" class="btn btn-secondary btn-sm">Retour aux commandes</a>
   {% if order.status == 'paid' %}
     <span class="badge badge-ok">{{ order.status | status_fr }}</span>
+  {% elif order.status == 'partial' %}
+    <span class="badge badge-plum">{{ order.status | status_fr }}</span>
   {% elif order.status == 'pending' %}
     <span class="badge badge-warn">{{ order.status | status_fr }}</span>
   {% else %}
@@ -44,12 +46,122 @@
     <strong>Note :</strong> {{ order.customer_note }}
   </div>
   {% endif %}
+
+  {% if order.status != 'cancelled' %}
+  <details>
+    <summary style="cursor:pointer; font-size:0.88rem; font-weight:600; color:var(--plum);">
+      Modifier les informations client
+    </summary>
+    <form method="post" action="/admin/commandes/{{ order.id }}/infos" class="form-stack" style="margin-top:12px;">
+      <div class="grid-2">
+        <div class="field">
+          <label for="edit_customer_name">Nom du client *</label>
+          <input type="text" id="edit_customer_name" name="customer_name" class="input" value="{{ order.customer_name }}" required>
+        </div>
+        <div class="field">
+          <label for="edit_customer_phone">Téléphone</label>
+          <input type="tel" id="edit_customer_phone" name="customer_phone" class="input" value="{{ order.customer_phone }}">
+        </div>
+      </div>
+      <div class="field">
+        <label for="edit_customer_note">Note</label>
+        <input type="text" id="edit_customer_note" name="customer_note" class="input" value="{{ order.customer_note }}">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-secondary btn-sm">Enregistrer le client</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
+</section>
+
+<section class="card stack-list" style="margin-bottom:16px;">
+  <h2 class="section-title" style="margin:0; font-size:1.2rem;">Encaissements &amp; paiements</h2>
+
+  <div class="grid-2" style="gap:10px;">
+    <div style="padding:12px; background:var(--surface-alt); border-radius:10px;">
+      <div class="perfume-meta">Total de la commande</div>
+      <strong style="font-family:var(--font-serif); font-size:1.35rem;">{{ order.total_selling_cents | euros }}</strong>
+    </div>
+    <div style="padding:12px; background:var(--surface-alt); border-radius:10px;">
+      <div class="perfume-meta">Déjà encaissé / Reste à payer</div>
+      <div>
+        <strong style="font-family:var(--font-serif); font-size:1.35rem; color:var(--ok-text);">{{ order.paid_cents | euros }}</strong>
+        {% if order.remaining_cents > 0 %}
+        <span style="margin-left:8px; font-weight:600; color:var(--warn-text);">
+          (Reste : {{ order.remaining_cents | euros }})
+        </span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% if payments %}
+  <div class="stack-list">
+    {% for pay in payments %}
+    <div class="row-between" style="padding:10px 12px; background:var(--surface-alt); border-radius:10px;">
+      <div>
+        <span class="badge badge-plum">{{ pay.payment_method | payment_fr }}</span>
+        <strong style="margin-left:6px;">{{ pay.amount_cents | euros }}</strong>
+        {% if pay.note %}
+        <span class="perfume-meta" style="margin-left:6px;">&middot; {{ pay.note }}</span>
+        {% endif %}
+        <div class="perfume-meta">{{ pay.paid_at | dt_fr }}</div>
+      </div>
+      {% if order.status != 'cancelled' %}
+      <form method="post" action="/admin/commandes/{{ order.id }}/paiements/{{ pay.id }}/supprimer" style="margin:0;">
+        <button type="submit" class="btn btn-danger btn-sm">Supprimer</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="perfume-meta" style="margin:0;">Aucun encaissement enregistré pour le moment.</p>
+  {% endif %}
+
+  {% if order.status in ('pending', 'partial', 'expired') and order.remaining_cents > 0 %}
+  <form method="post" action="/admin/commandes/{{ order.id }}/paiements" class="form-stack" style="padding-top:10px; border-top:1px solid var(--border);">
+    <div style="font-weight:600; font-size:0.95rem;">Enregistrer un encaissement (partiel ou complet)</div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="pay_amount_euros">Montant encaissé (€) *</label>
+        <input
+          type="number"
+          step="0.01"
+          min="0.01"
+          max="{{ order.remaining_cents | euros_input }}"
+          id="pay_amount_euros"
+          name="amount_euros"
+          class="input"
+          value="{{ order.remaining_cents | euros_input }}"
+          required
+        >
+      </div>
+      <div class="field">
+        <label for="pay_method">Moyen de paiement *</label>
+        <select id="pay_method" name="payment_method" class="select">
+          {% for code, label in payment_methods %}
+          <option value="{{ code }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="pay_note">Note (facultatif)</label>
+      <input type="text" id="pay_note" name="note" class="input" placeholder="Ex : Acompte ou Solde">
+    </div>
+    <div>
+      <button type="submit" class="btn btn-ok">Enregistrer l'encaissement</button>
+    </div>
+  </form>
+  {% endif %}
 </section>
 
 <section class="card stack-list">
-  <h2 class="section-title" style="margin:0; font-size:1.2rem;">Prix de vente et articles</h2>
+  <h2 class="section-title" style="margin:0; font-size:1.2rem;">Articles, quantités et prix de vente</h2>
 
-  <form method="post" action="/admin/commandes/{{ order.id }}/prix" class="stack-list">
+  <form method="post" action="/admin/commandes/{{ order.id }}/articles" class="stack-list">
     <div class="uniform-price-bar">
       <label for="uniform-price-input" style="font-size:0.86rem; font-weight:600;">
         Même prix unitaire pour tous (€) :
@@ -62,7 +174,7 @@
       {% for it in items %}
       <div class="row-between" style="padding:12px; background:var(--surface-alt); border-radius:10px;">
         <div>
-          <strong>{{ it.quantity }}x {{ it.perfume_name }}</strong>
+          <strong>{{ it.perfume_name }}</strong>
           <div class="perfume-meta">
             {{ it.brand }} &middot; {{ it.volume_ml }} ml &middot; Coût d'achat : {{ it.unit_buying_cents | euros }} / u
             {% if it.retail_price_cents and it.retail_price_cents > 0 %}
@@ -70,7 +182,20 @@
             {% endif %}
           </div>
         </div>
-        <div style="display:flex; align-items:center; gap:6px;">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+          <label for="item_qty_{{ it.id }}" style="font-size:0.84rem; color:var(--ink-muted);">Qté :</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            id="item_qty_{{ it.id }}"
+            name="item_qty_{{ it.id }}"
+            value="{{ it.quantity }}"
+            class="input item-qty-input"
+            style="width:70px; min-height:38px; padding:6px 8px; text-align:center; font-weight:600;"
+            {% if order.status in ('cancelled', 'expired') %}disabled{% endif %}
+            required
+          >
           <label for="item_price_{{ it.id }}" style="font-size:0.84rem; color:var(--ink-muted);">Vente / u :</label>
           <input
             type="number"
@@ -80,7 +205,9 @@
             name="item_price_{{ it.id }}"
             value="{{ it.unit_selling_cents | euros_input }}"
             data-qty="{{ it.quantity }}"
+            data-qty-input="item_qty_{{ it.id }}"
             class="input price-input-sm item-selling-input"
+            {% if order.status in ('cancelled', 'expired') %}disabled{% endif %}
             required
           >
           <span style="font-weight:600;">€</span>
@@ -104,26 +231,75 @@
       </div>
     </div>
 
+    {% if order.status in ('pending', 'partial', 'paid') %}
     <div class="action-row">
-      {% if order.status in ('pending', 'expired') %}
+      <button type="submit" class="btn btn-secondary">
+        Enregistrer les modifications
+      </button>
+    </div>
+    {% endif %}
+
+    {% if order.status in ('pending', 'expired') %}
+    <div class="uniform-price-bar" style="justify-content:space-between;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <label for="confirm_payment_method" style="font-size:0.86rem; font-weight:600;">Moyen :</label>
+        <select id="confirm_payment_method" name="payment_method" class="select" style="width:auto; min-height:38px; padding:6px 10px;">
+          {% for code, label in payment_methods %}
+          <option value="{{ code }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
       <button
         type="submit"
         formaction="/admin/commandes/{{ order.id }}/confirmer"
         class="btn btn-ok"
       >
-        Enregistrer et confirmer
-      </button>
-      {% endif %}
-      <button type="submit" class="btn btn-secondary">
-        Enregistrer les prix
+        Tout encaisser et confirmer
       </button>
     </div>
+    {% endif %}
   </form>
 
-  {% if order.status in ('pending', 'paid') %}
+  {% if order.status in ('pending', 'partial', 'paid') and available_perfumes %}
+  <details style="padding-top:8px; border-top:1px solid var(--border);">
+    <summary style="cursor:pointer; font-size:0.9rem; font-weight:600; color:var(--plum);">
+      + Ajouter un parfum à cette commande
+    </summary>
+    <form method="post" action="/admin/commandes/{{ order.id }}/articles/ajouter" class="form-stack" style="margin-top:12px;">
+      <div class="grid-2">
+        <div class="field">
+          <label for="add-item-perfume">Parfum disponible *</label>
+          <select id="add-item-perfume" name="perfume_id" class="select" required>
+            <option value="">Choisir un parfum</option>
+            {% for p in available_perfumes %}
+            <option value="{{ p.id }}" data-default-price="{{ p.selling_price_cents | euros_input }}">
+              {{ p.brand }} — {{ p.name }} ({{ p.available_quantity }} disp.)
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="add-item-qty">Quantité *</label>
+            <input type="number" id="add-item-qty" name="quantity" class="input" min="1" value="1" required>
+          </div>
+          <div class="field">
+            <label for="add-item-price">Prix unitaire (€) *</label>
+            <input type="number" step="0.01" min="0" id="add-item-price" name="unit_selling_euros" class="input" required placeholder="50">
+          </div>
+        </div>
+      </div>
+      <div>
+        <button type="submit" class="btn btn-soft btn-sm">Ajouter à la commande</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
+
+  {% if order.status in ('pending', 'partial', 'paid') %}
   <form method="post" action="/admin/commandes/{{ order.id }}/annuler" style="margin-top:4px;">
     <button type="submit" class="btn btn-danger btn-sm">
-      {% if order.status == 'paid' %}Annuler la vente (remet en stock){% else %}Annuler la réservation{% endif %}
+      {% if order.status in ('paid', 'partial') %}Annuler la vente (remet en stock){% else %}Annuler la réservation{% endif %}
     </button>
   </form>
   {% endif %}
