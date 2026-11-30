@@ -49,11 +49,16 @@
     qInp.addEventListener("input", recalcOrderTotals);
   }
 
-  // 2. Direct sale & add-item auto-fill price
+  // 2. Manual multi-perfume order & add-item auto-fill price
   const toggleDirectBtn = document.getElementById("toggle-direct-sale-btn");
   const directPanel = document.getElementById("direct-sale-panel");
-  const dsPerfume = document.getElementById("ds-perfume");
-  const dsPrice = document.getElementById("ds-price");
+  const manualRowsContainer = document.getElementById("manual-order-rows");
+  const addManualRowBtn = document.getElementById("add-manual-row-btn");
+  const manualTotalEl = document.getElementById("manual-order-total");
+  const manualStatusSelect = document.getElementById("ds-status");
+  const manualMethodWrap = document.getElementById("manual-payment-method-wrap");
+  const manualPaidWrap = document.getElementById("manual-paid-euros-wrap");
+  const manualPaidInput = document.getElementById("ds-paid-euros");
   const addItemPerfume = document.getElementById("add-item-perfume");
   const addItemPrice = document.getElementById("add-item-price");
 
@@ -63,12 +68,89 @@
     directPanel.style.display = isHidden ? "flex" : "none";
   });
 
-  dsPerfume?.addEventListener("change", () => {
-    const opt = dsPerfume.options[dsPerfume.selectedIndex];
-    if (opt && opt.dataset.defaultPrice && dsPrice) {
-      dsPrice.value = opt.dataset.defaultPrice;
+  function updateManualRowButtons() {
+    if (!manualRowsContainer) return;
+    const rows = manualRowsContainer.querySelectorAll(".manual-order-row");
+    rows.forEach((row) => {
+      const btn = row.querySelector(".remove-manual-row-btn");
+      if (btn) btn.style.display = rows.length > 1 ? "inline-flex" : "none";
+    });
+  }
+
+  function recomputeManualOrderTotal() {
+    if (!manualRowsContainer || !manualTotalEl) return;
+    let total = 0;
+    manualRowsContainer.querySelectorAll(".manual-order-row").forEach((row) => {
+      const qty = parseInt(row.querySelector(".manual-qty-input")?.value || "0", 10) || 0;
+      const price = parseFloat((row.querySelector(".manual-price-input")?.value || "0").replace(",", ".")) || 0;
+      if (qty > 0 && price >= 0) total += qty * price;
+    });
+    manualTotalEl.textContent = `${total.toFixed(2).replace(".", ",")} €`;
+  }
+
+  function updateManualPaymentVisibility() {
+    if (!manualStatusSelect) return;
+    const st = manualStatusSelect.value;
+    if (manualMethodWrap) {
+      manualMethodWrap.style.display = st === "pending" ? "none" : "flex";
+    }
+    if (manualPaidWrap) {
+      manualPaidWrap.style.display = st === "partial" ? "flex" : "none";
+    }
+    if (st !== "partial" && manualPaidInput) {
+      manualPaidInput.value = "";
+    }
+  }
+
+  addManualRowBtn?.addEventListener("click", () => {
+    if (!manualRowsContainer) return;
+    const firstRow = manualRowsContainer.querySelector(".manual-order-row");
+    if (!firstRow) return;
+    const clone = firstRow.cloneNode(true);
+    const select = clone.querySelector(".manual-perfume-select");
+    const qty = clone.querySelector(".manual-qty-input");
+    const price = clone.querySelector(".manual-price-input");
+    if (select) select.value = "";
+    if (qty) qty.value = "1";
+    if (price) price.value = "";
+    manualRowsContainer.appendChild(clone);
+    updateManualRowButtons();
+    recomputeManualOrderTotal();
+  });
+
+  manualRowsContainer?.addEventListener("change", (ev) => {
+    const select = ev.target.closest?.(".manual-perfume-select");
+    if (select) {
+      const row = select.closest(".manual-order-row");
+      const priceInput = row?.querySelector(".manual-price-input");
+      const opt = select.options[select.selectedIndex];
+      if (opt && opt.dataset.defaultPrice && priceInput) {
+        priceInput.value = opt.dataset.defaultPrice;
+      }
+      recomputeManualOrderTotal();
     }
   });
+
+  manualRowsContainer?.addEventListener("input", (ev) => {
+    if (ev.target.closest?.(".manual-qty-input, .manual-price-input")) {
+      recomputeManualOrderTotal();
+    }
+  });
+
+  manualRowsContainer?.addEventListener("click", (ev) => {
+    const removeBtn = ev.target.closest?.(".remove-manual-row-btn");
+    if (!removeBtn || !manualRowsContainer) return;
+    const rows = manualRowsContainer.querySelectorAll(".manual-order-row");
+    if (rows.length <= 1) return;
+    removeBtn.closest(".manual-order-row")?.remove();
+    updateManualRowButtons();
+    recomputeManualOrderTotal();
+  });
+
+  manualStatusSelect?.addEventListener("change", updateManualPaymentVisibility);
+  updateManualRowButtons();
+  updateManualPaymentVisibility();
+  recomputeManualOrderTotal();
 
   addItemPerfume?.addEventListener("change", () => {
     const opt = addItemPerfume.options[addItemPerfume.selectedIndex];

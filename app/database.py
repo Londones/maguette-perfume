@@ -1240,104 +1240,147 @@ def cancel_order(order_id: int) -> dict[str, Any]:
         return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
 
 
-def create_direct_sale(
+def create_manual_order(
     customer_name: str,
     customer_phone: str,
     customer_note: str,
-    perfume_id: int,
-    quantity: int,
-    unit_selling_cents: int,
+    items: list[tuple[int, int, int]],
     payment_method: str = "especes",
+    initial_status: str = "paid",
     initial_paid_cents: int | None = None,
 ) -> dict[str, Any]:
-    """Record an in-person sale (full or partial payment) from the admin panel."""
-    if quantity <= 0:
-        raise StockError("La quantite doit etre superieure a zero.")
-    if unit_selling_cents < 0:
-        raise StockError("Le prix de vente ne peut pas etre negatif.")
+    """Create a manual multi-perfume order or sale from the admin panel."""
+    if not items:
+        raise StockError("Sélectionnez au moins un parfum.")
+    if initial_status not in {"paid", "partial", "pending"}:
+        raise StockError("Statut initial invalide.")
     if payment_method not in VALID_PAYMENT_METHOD_KEYS:
         raise StockError("Moyen de paiement invalide.")
-    now_str = iso_utc(utc_now())
+
+    qty_by_perfume: dict[int, int] = {}
+    for perfume_id, quantity, unit_selling_cents in items:
+        if quantity <= 0:
+            raise StockError("La quantité doit être supérieure à zéro.")
+        if unit_selling_cents < 0:
+            raise StockError("Le prix de vente ne peut pas être négatif.")
+        qty_by_perfume[perfume_id] = qty_by_perfume.get(perfume_id, 0) + quantity
+
+    now_dt = utc_now()
+    now_str = iso_utc(now_dt)
 
     with write_tx() as conn:
         expire_stale_reservations(conn)
-        p = conn.execute("SELECT * FROM perfumes WHERE id = ?", (perfume_id,)).fetchone()
-        if p is None:
-            raise StockError("Parfum introuvable.")
-        avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
-        if avail < quantity:
-            raise StockError(
-                f"Stock disponible insuffisant pour {p['name']} ({avail} disponible)."
+        perfume_rows: dict[int, Any] = {}
+        for perfume_id, needed_qty in qty_by_perfume.items():
+            p = conn.execute("SELECT * FROM perfumes WHERE id = ?", (perfume_id,)).fetchone()
+            if p is None:
+                raise StockError("Parfum introuvable.")
+            avail = int(p["stock_quantity"]) - int(p["reserved_quantity"])
+            if avail < needed_qty:
+                raise StockError(
+                    f"Stock disponible insuffisant pour {p['name']} ({avail} disponible)."
+                )
+            perfume_rows[perfume_id] = p
+
+        total_sell = 0
+        total_buy = 0
+        resolved_items: list[tuple[int, Any, int, int, int]] = []
+        for perfume_id, quantity, unit_selling_cents in items:
+            p = perfume_rows[perfume_id]
+            unit_buy = int(p["buying_price_cents"])
+            total_sell += unit_selling_cents * quantity
+            total_buy += unit_buy * quantity
+            resolved_items.append((perfume_id, p, quantity, unit_selling_cents, unit_buy))
+
+        if initial_status == "pending":
+            paid_now = 0
+            status = "pending"
+            is_fully_paid = False
+            expires_at: str | None = iso_utc(
+                now_dt + timedelta(hours=get_settings().reservation_hours)
             )
-        unit_buy = int(p["buying_price_cents"])
-        total_sell = unit_selling_cents * quantity
-        total_buy = unit_buy * quantity
-
-        paid_now = total_sell if initial_paid_cents is None else int(initial_paid_cents)
-        if paid_now < 0:
-            raise StockError("Le montant encaisse ne peut pas etre negatif.")
-        if total_sell > 0 and paid_now > total_sell:
-            raise StockError("Le montant encaisse depasse le total de la vente.")
-
-        is_fully_paid = paid_now >= total_sell and total_sell > 0
-        initial_status = "paid" if is_fully_paid else "partial"
-        paid_qty = quantity if is_fully_paid else 0
-
-        if is_fully_paid:
-            conn.execute(
-                "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
-                (quantity, now_str, perfume_id),
-            )
+            confirmed_at: str | None = None
+        elif initial_status == "paid":
+            paid_now = total_sell
+            is_fully_paid = True
+            status = "paid"
+            expires_at = None
+            confirmed_at = now_str
         else:
-            conn.execute(
-                "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
-                (quantity, now_str, perfume_id),
-            )
+            paid_now = 0 if initial_paid_cents is None else int(initial_paid_cents)
+            if paid_now < 0:
+                raise StockError("Le montant encaissé ne peut pas être négatif.")
+            if total_sell > 0 and paid_now > total_sell:
+                raise StockError("Le montant encaissé dépasse le total de la commande.")
+            is_fully_paid = total_sell > 0 and paid_now >= total_sell
+            status = "paid" if is_fully_paid else "partial"
+            expires_at = None
+            confirmed_at = now_str if is_fully_paid else None
 
+        for perfume_id, needed_qty in qty_by_perfume.items():
+            if is_fully_paid:
+                conn.execute(
+                    "UPDATE perfumes SET stock_quantity = stock_quantity - ?, updated_at = ? WHERE id = ?",
+                    (needed_qty, now_str, perfume_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE perfumes SET reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE id = ?",
+                    (needed_qty, now_str, perfume_id),
+                )
+
+        default_name = "Commande manuelle" if status == "pending" else "Vente directe"
         cur = conn.execute(
             """
             INSERT INTO orders (
                 order_code, customer_name, customer_phone, customer_note,
                 status, total_selling_cents, total_buying_cents, paid_cents,
-                is_historical, created_at, confirmed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                is_historical, created_at, expires_at, confirmed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
             (
                 f"TMP-{now_str}",
-                customer_name.strip() or "Vente directe",
+                customer_name.strip() or default_name,
                 customer_phone.strip(),
                 customer_note.strip(),
-                initial_status,
+                status,
                 total_sell,
                 total_buy,
                 paid_now,
                 now_str,
-                now_str if is_fully_paid else None,
+                expires_at,
+                confirmed_at,
             ),
         )
         oid = int(cur.lastrowid)
         code = f"CMD-{oid:04d}"
         conn.execute("UPDATE orders SET order_code = ? WHERE id = ?", (code, oid))
-        item_cur = conn.execute(
-            """
-            INSERT INTO order_items (
-                order_id, perfume_id, perfume_name, brand, volume_ml,
-                quantity, paid_quantity, unit_selling_cents, unit_buying_cents
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                oid,
-                perfume_id,
-                p["name"],
-                p["brand"],
-                int(p["volume_ml"]),
-                quantity,
-                paid_qty,
-                unit_selling_cents,
-                unit_buy,
-            ),
-        )
-        order_item_id = int(item_cur.lastrowid)
+
+        deducted_records: list[tuple[int, str, int]] = []
+        for perfume_id, p, quantity, unit_selling_cents, unit_buy in resolved_items:
+            paid_qty = quantity if is_fully_paid else 0
+            item_cur = conn.execute(
+                """
+                INSERT INTO order_items (
+                    order_id, perfume_id, perfume_name, brand, volume_ml,
+                    quantity, paid_quantity, unit_selling_cents, unit_buying_cents
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    oid,
+                    perfume_id,
+                    p["name"],
+                    p["brand"],
+                    int(p["volume_ml"]),
+                    quantity,
+                    paid_qty,
+                    unit_selling_cents,
+                    unit_buy,
+                ),
+            )
+            if is_fully_paid:
+                deducted_records.append((int(item_cur.lastrowid), p["name"], quantity))
+
         if paid_now > 0:
             pay_cur = conn.execute(
                 """
@@ -1352,11 +1395,31 @@ def create_direct_sale(
                     now_str,
                 ),
             )
-            if is_fully_paid:
-                _record_payment_items_in_tx(
-                    conn, int(pay_cur.lastrowid), [(order_item_id, p["name"], quantity)]
-                )
+            if is_fully_paid and deducted_records:
+                _record_payment_items_in_tx(conn, int(pay_cur.lastrowid), deducted_records)
         return dict(conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone())
+
+
+def create_direct_sale(
+    customer_name: str,
+    customer_phone: str,
+    customer_note: str,
+    perfume_id: int,
+    quantity: int,
+    unit_selling_cents: int,
+    payment_method: str = "especes",
+    initial_paid_cents: int | None = None,
+) -> dict[str, Any]:
+    """Record an in-person sale (full or partial payment) from the admin panel."""
+    return create_manual_order(
+        customer_name=customer_name,
+        customer_phone=customer_phone,
+        customer_note=customer_note,
+        items=[(perfume_id, quantity, unit_selling_cents)],
+        payment_method=payment_method,
+        initial_status="paid" if initial_paid_cents is None else "partial",
+        initial_paid_cents=initial_paid_cents,
+    )
 
 
 def list_order_payments(order_id: int) -> list[dict[str, Any]]:

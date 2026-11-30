@@ -4,49 +4,56 @@
 {% block admin_content %}
 <div class="row-between" style="margin-bottom:14px;">
   <h1 class="section-title" style="margin:0;">Commandes &amp; Ventes</h1>
-  <button type="button" class="btn btn-primary btn-sm" id="toggle-direct-sale-btn">+ Vente directe</button>
+  <button type="button" class="btn btn-primary btn-sm" id="toggle-direct-sale-btn">+ Nouvelle commande</button>
 </div>
 
 <section class="card stack-list" id="direct-sale-panel" style="display:none; margin-bottom:18px;">
-  <h2 class="section-title" style="margin:0; font-size:1.15rem;">Enregistrer une vente directe</h2>
-  <form method="post" action="/admin/commandes/vente-directe" class="form-stack">
+  <h2 class="section-title" style="margin:0; font-size:1.15rem;">Nouvelle commande</h2>
+  <form method="post" action="/admin/commandes/nouvelle" class="form-stack" id="manual-order-form">
+    <div class="stack-list" id="manual-order-rows" style="gap:10px;">
+      <div class="manual-order-row card" style="padding:10px; background:var(--bg-soft, rgba(255,255,255,0.03));">
+        <div class="grid-2" style="gap:10px;">
+          <div class="field">
+            <label>Parfum *</label>
+            <select name="perfume_id" class="select manual-perfume-select" required>
+              <option value="">Choisir un parfum disponible</option>
+              {% for p in perfumes %}
+              <option value="{{ p.id }}" data-default-price="{{ p.selling_price_cents | euros_input }}">
+                {{ p.brand }} — {{ p.name }} ({{ p.available_quantity }} disp.)
+              </option>
+              {% endfor %}
+            </select>
+          </div>
+          <div style="display:flex; gap:8px; align-items:flex-end;">
+            <div class="field" style="flex:1; min-width:72px;">
+              <label>Qté *</label>
+              <input type="number" name="quantity" class="input manual-qty-input" min="1" value="1" required>
+            </div>
+            <div class="field" style="flex:1.4; min-width:96px;">
+              <label>Prix unit. (€) *</label>
+              <input type="number" step="0.01" min="0" name="unit_selling_euros" class="input manual-price-input" required placeholder="50">
+            </div>
+            <button type="button" class="btn btn-outline btn-sm remove-manual-row-btn" title="Retirer ce parfum" style="display:none; margin-bottom:2px;">Retirer</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+      <button type="button" class="btn btn-outline btn-sm" id="add-manual-row-btn">+ Ajouter un autre parfum</button>
+      <div class="text-small">Total estimé : <strong id="manual-order-total">0,00 €</strong></div>
+    </div>
+
     <div class="grid-2">
       <div class="field">
-        <label for="ds-perfume">Parfum *</label>
-        <select id="ds-perfume" name="perfume_id" class="select" required>
-          <option value="">Choisir un parfum disponible</option>
-          {% for p in perfumes %}
-          <option value="{{ p.id }}" data-default-price="{{ p.selling_price_cents | euros_input }}">
-            {{ p.brand }} — {{ p.name }} ({{ p.available_quantity }} disp.)
-          </option>
-          {% endfor %}
+        <label for="ds-status">Statut initial</label>
+        <select id="ds-status" name="initial_status" class="select">
+          <option value="paid">Payée (déduit tout du stock)</option>
+          <option value="partial">Acompte / Partielle (réserve le reste)</option>
+          <option value="pending">En attente / Réservée</option>
         </select>
       </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="ds-qty">Quantité *</label>
-          <input type="number" id="ds-qty" name="quantity" class="input" min="1" value="1" required>
-        </div>
-        <div class="field">
-          <label for="ds-price">Prix de vente unitaire (€) *</label>
-          <input type="number" step="0.01" min="0" id="ds-price" name="unit_selling_euros" class="input" required placeholder="50">
-        </div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="ds-name">Nom de l'acheteur</label>
-        <input type="text" id="ds-name" name="customer_name" class="input" placeholder="Ex : Vente directe">
-      </div>
-      <div class="field">
-        <label for="ds-phone">Téléphone (facultatif)</label>
-        <input type="tel" id="ds-phone" name="customer_phone" class="input" placeholder="06...">
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
+      <div class="field" id="manual-payment-method-wrap">
         <label for="ds-payment-method">Moyen de paiement</label>
         <select id="ds-payment-method" name="payment_method" class="select">
           {% for code, label in payment_methods %}
@@ -54,18 +61,30 @@
           {% endfor %}
         </select>
       </div>
+    </div>
+
+    <div class="field" id="manual-paid-euros-wrap" style="display:none;">
+      <label for="ds-paid-euros">Montant encaissé maintenant (€)</label>
+      <input type="number" step="0.01" min="0" id="ds-paid-euros" name="paid_euros" class="input" placeholder="Ex : 30">
+    </div>
+
+    <div class="grid-2">
       <div class="field">
-        <label for="ds-paid-euros">Montant encaissé maintenant (€, vide = total)</label>
-        <input type="number" step="0.01" min="0" id="ds-paid-euros" name="paid_euros" class="input" placeholder="Laisser vide si tout payé">
+        <label for="ds-name">Nom du client</label>
+        <input type="text" id="ds-name" name="customer_name" class="input" placeholder="Ex : Vente directe ou nom client">
+      </div>
+      <div class="field">
+        <label for="ds-phone">Téléphone (facultatif)</label>
+        <input type="tel" id="ds-phone" name="customer_phone" class="input" placeholder="06...">
       </div>
     </div>
 
     <div class="field">
       <label for="ds-note">Remarque (facultatif)</label>
-      <input type="text" id="ds-note" name="customer_note" class="input" placeholder="Remise en main propre">
+      <input type="text" id="ds-note" name="customer_note" class="input" placeholder="Remise en main propre, gestion de stock...">
     </div>
 
-    <button type="submit" class="btn btn-ok">Enregistrer la vente</button>
+    <button type="submit" class="btn btn-ok">Créer la commande</button>
   </form>
 </section>
 

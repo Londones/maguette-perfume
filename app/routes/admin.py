@@ -32,7 +32,7 @@ from app.database import (
     cancel_order,
     confirm_order_payment,
     count_push_subscriptions,
-    create_direct_sale,
+    create_manual_order,
     create_perfume,
     delete_order_payment,
     delete_perfume,
@@ -253,39 +253,58 @@ def admin_orders(request: Request) -> HTMLResponse:
     )
 
 
+@router.post("/commandes/nouvelle")
 @router.post("/commandes/vente-directe")
-async def admin_direct_sale(request: Request) -> RedirectResponse:
+async def admin_create_manual_order(request: Request) -> RedirectResponse:
     auth = _require_admin(request)
     if isinstance(auth, RedirectResponse):
         return auth
 
     form = await request.form()
     try:
-        perfume_id = int(form.get("perfume_id", "0"))
-        quantity = int(form.get("quantity", "1"))
-        unit_price_cents = _parse_euro_to_cents(
-            str(form.get("unit_selling_euros", "")), "Prix de vente unitaire"
-        )
+        perfume_ids = form.getlist("perfume_id")
+        quantities = form.getlist("quantity")
+        unit_prices = form.getlist("unit_selling_euros")
+        if not (len(perfume_ids) == len(quantities) == len(unit_prices)):
+            raise ValueError("Lignes de commande invalides.")
+
+        items: list[tuple[int, int, int]] = []
+        for pid_raw, qty_raw, price_raw in zip(perfume_ids, quantities, unit_prices):
+            pid_str = str(pid_raw).strip()
+            if not pid_str:
+                continue
+            pid = int(pid_str)
+            qty = int(str(qty_raw).strip() or "1")
+            unit_price_cents = _parse_euro_to_cents(
+                str(price_raw), "Prix de vente unitaire"
+            )
+            items.append((pid, qty, unit_price_cents))
+
         payment_method = str(form.get("payment_method", "especes")).strip() or "especes"
         paid_raw = str(form.get("paid_euros", "")).strip()
         initial_paid_cents = (
             _parse_euro_to_cents(paid_raw, "Montant encaissé") if paid_raw else None
         )
-        customer_name = str(form.get("customer_name", "Vente directe")).strip()
+        initial_status_raw = str(form.get("initial_status", "")).strip()
+        if initial_status_raw:
+            initial_status = initial_status_raw
+        else:
+            initial_status = "paid" if initial_paid_cents is None else "partial"
+
+        customer_name = str(form.get("customer_name", "")).strip()
         customer_phone = str(form.get("customer_phone", "")).strip()
         customer_note = str(form.get("customer_note", "")).strip()
-        order = create_direct_sale(
+        order = create_manual_order(
             customer_name=customer_name,
             customer_phone=customer_phone,
             customer_note=customer_note,
-            perfume_id=perfume_id,
-            quantity=quantity,
-            unit_selling_cents=unit_price_cents,
+            items=items,
             payment_method=payment_method,
+            initial_status=initial_status,
             initial_paid_cents=initial_paid_cents,
         )
         return RedirectResponse(
-            url=f"/admin/commandes/{order['id']}?msg={quote('Vente enregistrée.')}",
+            url=f"/admin/commandes/{order['id']}?msg={quote('Commande enregistrée.')}",
             status_code=303,
         )
     except (ValueError, StockError) as exc:

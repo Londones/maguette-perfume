@@ -872,3 +872,86 @@ def test_migration_004_item_paid_quantity(client: TestClient) -> None:
 
     _, o1_items = get_order_by_code("CMD-0001")
     assert all(it["paid_quantity"] == it["quantity"] for it in o1_items)
+
+
+def test_manual_multi_perfume_order(client: TestClient) -> None:
+    _login_admin(client)
+    public = list_public_perfumes()
+    si = next(p for p in public if p["slug"] == "si-armani-edp")       # stock 3
+    myslf = next(p for p in public if p["slug"] == "ysl-myslf-edp")    # stock 2
+
+    # 1. Orders page renders "+ Nouvelle commande" without "+ Vente directe" or emojis
+    page = client.get("/admin/commandes")
+    assert page.status_code == 200
+    assert "+ Nouvelle commande" in page.text
+    assert "+ Vente directe" not in page.text
+    assert not EMOJI_RE.search(page.text)
+
+    # 2. Multi-perfume manual order with status='paid' deducts all items from stock
+    res_paid = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(si["id"]), str(myslf["id"])],
+            "quantity": ["2", "1"],
+            "unit_selling_euros": ["50", "55"],
+            "initial_status": "paid",
+            "payment_method": "especes",
+            "customer_name": "Fatou",
+            "customer_note": "Gestion stock",
+        },
+        follow_redirects=False,
+    )
+    assert res_paid.status_code == 303
+    assert "/admin/commandes/" in res_paid.headers["location"]
+    oid_paid = int(res_paid.headers["location"].split("/admin/commandes/")[1].split("?")[0])
+    order_paid, paid_items = get_order_by_code(f"CMD-{oid_paid:04d}")
+    assert order_paid["status"] == "paid"
+    assert order_paid["total_selling_cents"] == 15500
+    assert order_paid["paid_cents"] == 15500
+    assert len(paid_items) == 2
+    assert all(it["paid_quantity"] == it["quantity"] for it in paid_items)
+    assert get_perfume(si["id"])["stock_quantity"] == 1
+    assert get_perfume(si["id"])["reserved_quantity"] == 0
+    assert get_perfume(myslf["id"])["stock_quantity"] == 1
+    assert get_perfume(myslf["id"])["reserved_quantity"] == 0
+
+    # 3. Duplicate-row stock oversell protection fails cleanly
+    res_oversell = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(si["id"]), str(si["id"])],
+            "quantity": ["1", "1"],
+            "unit_selling_euros": ["50", "50"],
+            "initial_status": "paid",
+        },
+        follow_redirects=False,
+    )
+    assert res_oversell.status_code == 303
+    assert "err=" in res_oversell.headers["location"]
+    assert get_perfume(si["id"])["stock_quantity"] == 1
+
+    # 4. Multi-perfume manual order with status='pending' reserves stock without deducting
+    alien = next(p for p in public if p["slug"] == "alien-mugler-edp")  # stock 2
+    res_pend = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(si["id"]), str(alien["id"])],
+            "quantity": ["1", "2"],
+            "unit_selling_euros": ["48", "52"],
+            "initial_status": "pending",
+            "customer_name": "Amina",
+        },
+        follow_redirects=False,
+    )
+    assert res_pend.status_code == 303
+    oid_pend = int(res_pend.headers["location"].split("/admin/commandes/")[1].split("?")[0])
+    order_pend, pend_items = get_order_by_code(f"CMD-{oid_pend:04d}")
+    assert order_pend["status"] == "pending"
+    assert order_pend["paid_cents"] == 0
+    assert order_pend["total_selling_cents"] == 15200
+    assert order_pend["expires_at"] is not None
+    assert all(it["paid_quantity"] == 0 for it in pend_items)
+    assert get_perfume(si["id"])["stock_quantity"] == 1
+    assert get_perfume(si["id"])["reserved_quantity"] == 1
+    assert get_perfume(alien["id"])["stock_quantity"] == 2
+    assert get_perfume(alien["id"])["reserved_quantity"] == 2
