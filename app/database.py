@@ -315,39 +315,58 @@ def list_admin_perfumes(
     params: list[Any] = []
     if search.strip():
         like = f"%{search.strip()}%"
-        clauses.append("(name LIKE ? OR brand LIKE ? OR concentration LIKE ?)")
+        clauses.append("(p.name LIKE ? OR p.brand LIKE ? OR p.concentration LIKE ?)")
         params.extend([like, like, like])
     if brand.strip():
-        clauses.append("brand = ?")
+        clauses.append("p.brand = ?")
         params.append(brand.strip())
     if gender.strip():
-        clauses.append("gender = ?")
+        clauses.append("p.gender = ?")
         params.append(gender.strip())
     if stock_filter == "in_stock":
-        clauses.append("(stock_quantity - reserved_quantity) > 0")
+        clauses.append("(p.stock_quantity - p.reserved_quantity) > 0")
     elif stock_filter == "low":
-        clauses.append("(stock_quantity - reserved_quantity) = 1")
+        clauses.append("(p.stock_quantity - p.reserved_quantity) = 1")
     elif stock_filter == "reserved":
-        clauses.append("reserved_quantity > 0")
+        clauses.append("p.reserved_quantity > 0")
     elif stock_filter == "out":
-        clauses.append("(stock_quantity - reserved_quantity) <= 0")
+        clauses.append("(p.stock_quantity - p.reserved_quantity) <= 0")
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     order_map = {
-        "brand": "brand COLLATE NOCASE ASC, name COLLATE NOCASE ASC",
-        "name": "name COLLATE NOCASE ASC",
-        "stock_asc": "(stock_quantity - reserved_quantity) ASC, brand COLLATE NOCASE ASC",
-        "stock_desc": "(stock_quantity - reserved_quantity) DESC, brand COLLATE NOCASE ASC",
-        "price_desc": "selling_price_cents DESC, brand COLLATE NOCASE ASC",
+        "brand": "p.brand COLLATE NOCASE ASC, p.name COLLATE NOCASE ASC",
+        "name": "p.name COLLATE NOCASE ASC",
+        "stock_asc": "(p.stock_quantity - p.reserved_quantity) ASC, p.brand COLLATE NOCASE ASC",
+        "stock_desc": "(p.stock_quantity - p.reserved_quantity) DESC, p.brand COLLATE NOCASE ASC",
+        "price_desc": "p.selling_price_cents DESC, p.brand COLLATE NOCASE ASC",
+        "sold_desc": "sold_quantity DESC, p.brand COLLATE NOCASE ASC, p.name COLLATE NOCASE ASC",
     }
     order_sql = order_map.get(sort, order_map["brand"])
 
     with read_conn() as conn:
         rows = conn.execute(
-            f"SELECT * FROM perfumes {where_sql} ORDER BY {order_sql}",
+            f"""
+            SELECT p.*, COALESCE(s.sold_qty, 0) AS sold_quantity
+            FROM perfumes p
+            LEFT JOIN (
+                SELECT oi.perfume_id, COALESCE(SUM(oi.paid_quantity), 0) AS sold_qty
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id
+                WHERE o.status IN ('paid', 'partial')
+                  AND oi.perfume_id IS NOT NULL
+                GROUP BY oi.perfume_id
+            ) s ON s.perfume_id = p.id
+            {where_sql}
+            ORDER BY {order_sql}
+            """,
             params,
         ).fetchall()
-        return [_perfume_row_to_dict(r) for r in rows]
+        result: list[dict[str, Any]] = []
+        for r in rows:
+            d = _perfume_row_to_dict(r)
+            d["sold_quantity"] = int(r["sold_quantity"])
+            result.append(d)
+        return result
 
 
 def list_all_brands() -> list[str]:
@@ -1741,17 +1760,94 @@ def get_dashboard_analytics() -> dict[str, Any]:
             for r in brand_rows
         ]
 
+        daily_rows = conn.execute(
+            """
+            SELECT
+                substr(op.paid_at, 1, 10) AS day_iso,
+                COALESCE(SUM(op.amount_cents), 0) AS revenue_cents,
+                COUNT(op.id) AS payments_count,
+                COUNT(DISTINCT op.order_id) AS orders_count
+            FROM order_payments op
+            JOIN orders o ON o.id = op.order_id
+            WHERE o.status IN ('paid', 'partial')
+              AND op.paid_at IS NOT NULL
+              AND length(op.paid_at) >= 10
+            GROUP BY substr(op.paid_at, 1, 10)
+            ORDER BY day_iso ASC
+            """
+        ).fetchall()
+
+        active_by_day: dict[str, dict[str, int]] = {}
+        active_days_iso: list[str] = []
+        for r in daily_rows:
+            day_iso = str(r["day_iso"])
+            active_days_iso.append(day_iso)
+            active_by_day[day_iso] = {
+                "revenue_cents": int(r["revenue_cents"]),
+                "payments_count": int(r["payments_count"]),
+                "orders_count": int(r["orders_count"]),
+            }
+
+        daily_revenue: list[dict[str, Any]] = []
+        daily_revenue_table: list[dict[str, Any]] = []
+        if active_days_iso:
+            first_d = datetime.strptime(active_days_iso[0], "%Y-%m-%d").date()
+            last_d = datetime.strptime(active_days_iso[-1], "%Y-%m-%d").date()
+            span_days = (last_d - first_d).days
+            if 1 <= span_days <= 30:
+                timeline_dates = [
+                    (first_d + timedelta(days=offset)).isoformat()
+                    for offset in range(span_days + 1)
+                ]
+            else:
+                timeline_dates = active_days_iso
+
+            running_cents = 0
+            for day_iso in timeline_dates:
+                d_obj = datetime.strptime(day_iso, "%Y-%m-%d").date()
+                info = active_by_day.get(day_iso)
+                rev_c = info["revenue_cents"] if info else 0
+                pay_cnt = info["payments_count"] if info else 0
+                ord_cnt = info["orders_count"] if info else 0
+                running_cents += rev_c
+                label_short = d_obj.strftime("%d/%m")
+                date_fr = d_obj.strftime("%d/%m/%Y")
+                daily_revenue.append(
+                    {
+                        "date": day_iso,
+                        "label": label_short,
+                        "date_fr": date_fr,
+                        "revenue_euros": round(rev_c / 100.0, 2),
+                        "cumulative_euros": round(running_cents / 100.0, 2),
+                        "payments_count": pay_cnt,
+                        "orders_count": ord_cnt,
+                    }
+                )
+                if info is not None:
+                    daily_revenue_table.append(
+                        {
+                            "date": day_iso,
+                            "date_fr": date_fr,
+                            "payments_count": pay_cnt,
+                            "orders_count": ord_cnt,
+                            "revenue_cents": rev_c,
+                            "cumulative_cents": running_cents,
+                        }
+                    )
+            daily_revenue_table.reverse()
+
         top_rows = conn.execute(
             """
             SELECT
                 oi.perfume_name,
                 oi.brand,
-                COALESCE(SUM(oi.quantity), 0) AS quantity,
-                COALESCE(SUM(oi.quantity * oi.unit_selling_cents), 0) AS revenue_cents
+                COALESCE(SUM(oi.paid_quantity), 0) AS quantity,
+                COALESCE(SUM(oi.paid_quantity * oi.unit_selling_cents), 0) AS revenue_cents
             FROM order_items oi
             JOIN orders o ON o.id = oi.order_id
             WHERE o.status IN ('paid', 'partial')
             GROUP BY oi.perfume_name, oi.brand
+            HAVING quantity > 0
             ORDER BY quantity DESC, revenue_cents DESC, oi.perfume_name COLLATE NOCASE ASC
             LIMIT 8
             """
@@ -1769,6 +1865,8 @@ def get_dashboard_analytics() -> dict[str, Any]:
         margin_pct = round(((total_rev - total_cost) / total_rev) * 100.0, 1) if total_rev > 0 else 0.0
         return {
             "orders_chart": orders_chart,
+            "daily_revenue": daily_revenue,
+            "daily_revenue_table": daily_revenue_table,
             "stock_by_brand": stock_by_brand,
             "top_sold": top_sold,
             "margin_pct": margin_pct,

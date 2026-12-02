@@ -70,11 +70,19 @@ def _login_admin(client: TestClient) -> None:
 
 def test_seed_inventory_and_historical_sales(client: TestClient) -> None:
     perfumes = list_admin_perfumes()
-    assert len(perfumes) == 19
+    assert len(perfumes) == 20
+    coco = next(p for p in perfumes if p["slug"] == "chanel-coco-edp")
+    coco_m = next(p for p in perfumes if p["slug"] == "coco-mademoiselle-intense")
+    assert coco["id"] != coco_m["id"]
+    assert coco["buying_price_cents"] == 3600
+    assert coco["selling_price_cents"] == 7200
+    assert coco["retail_price_cents"] == 17900
+    assert coco["stock_quantity"] == 2
+    assert coco["sold_quantity"] == 0
 
     stats = get_dashboard_stats()
-    assert stats["physical_bottles"] == 29
-    assert stats["available_bottles"] == 29
+    assert stats["physical_bottles"] == 31
+    assert stats["available_bottles"] == 31
     assert stats["reserved_bottles"] == 0
     assert stats["out_of_stock_count"] == 3
     assert stats["paid_count"] == 2
@@ -112,7 +120,7 @@ def test_public_storefront_hides_prices_and_has_no_emojis(client: TestClient) ->
     api = client.get("/api/perfumes")
     assert api.status_code == 200
     items = api.json()["perfumes"]
-    assert len(items) == 19
+    assert len(items) == 20
     for p in items:
         assert "buying_price_cents" not in p
         assert "selling_price_cents" not in p
@@ -406,7 +414,7 @@ def test_migration_splits_legacy_historical_order(client: TestClient) -> None:
     run_migrations()  # Idempotent
 
     stats = get_dashboard_stats()
-    assert stats["physical_bottles"] == 29
+    assert stats["physical_bottles"] == 31
     assert stats["revenue_cents"] == 53200
     assert stats["cost_cents"] == 29600
     assert stats["profit_cents"] == 23600
@@ -417,7 +425,7 @@ def test_dashboard_charts_and_zero_emojis(client: TestClient) -> None:
     dash = client.get("/admin")
     assert dash.status_code == 200
     assert "dashboard-analytics-data" in dash.text
-    assert "chart-orders-finance" in dash.text
+    assert "chart-daily-revenue" in dash.text
     assert "chart-top-sold" in dash.text
     assert "chart-stock-brand" in dash.text
     assert not EMOJI_RE.search(dash.text)
@@ -1023,3 +1031,84 @@ def test_manual_multi_perfume_order(client: TestClient) -> None:
     assert get_perfume(si["id"])["reserved_quantity"] == 1
     _, reverted_items = get_order_by_code(f"CMD-{oid_part:04d}")
     assert reverted_items[0]["paid_quantity"] == 0
+
+
+def test_chanel_coco_migration_sold_counts_and_daily_revenue(client: TestClient) -> None:
+    _login_admin(client)
+
+    # 1. Migration 005 adds Chanel Coco idempotently on an existing DB without it
+    with write_tx() as conn:
+        conn.execute("DELETE FROM perfumes WHERE slug = 'chanel-coco-edp'")
+        conn.execute("DELETE FROM schema_migrations WHERE id = '005_add_chanel_coco'")
+    run_migrations()
+    run_migrations()
+
+    perfumes = list_admin_perfumes(sort="sold_desc")
+    coco = next(p for p in perfumes if p["slug"] == "chanel-coco-edp")
+    n5 = next(p for p in perfumes if p["slug"] == "chanel-n5-edp")
+    assert coco["buying_price_cents"] == 3600
+    assert coco["stock_quantity"] == 2
+    assert n5["sold_quantity"] == 3
+    assert perfumes[0]["sold_quantity"] >= perfumes[-1]["sold_quantity"]
+
+    # 2. Partial manual order on Chanel Coco (1 of 2 paid) increments sold_quantity by 1 only
+    res = client.post(
+        "/admin/commandes/nouvelle",
+        data={
+            "perfume_id": [str(coco["id"])],
+            "quantity": ["2"],
+            "unit_selling_euros": ["72"],
+            "paid_quantity": ["1"],
+            "initial_status": "partial",
+            "payment_method": "especes",
+            "paid_euros": "",
+            "customer_name": "Nadia",
+        },
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    refreshed_coco = next(p for p in list_admin_perfumes() if p["slug"] == "chanel-coco-edp")
+    assert refreshed_coco["sold_quantity"] == 1
+    assert refreshed_coco["stock_quantity"] == 1
+    assert refreshed_coco["reserved_quantity"] == 1
+
+    perf_page = client.get("/admin/parfums?tri=sold_desc")
+    assert perf_page.status_code == 200
+    assert "Vendus :" in perf_page.text
+    assert "Plus vendus" in perf_page.text
+    assert not EMOJI_RE.search(perf_page.text)
+
+    # 3. Daily revenue line chart & table across multiple days (with intermediate 0 € day)
+    with write_tx() as conn:
+        pay_rows = conn.execute("SELECT id FROM order_payments ORDER BY id ASC").fetchall()
+        conn.execute(
+            "UPDATE order_payments SET paid_at = '2026-11-28T10:00:00Z' WHERE id = ?",
+            (int(pay_rows[0]["id"]),),
+        )
+        for row in pay_rows[1:]:
+            conn.execute(
+                "UPDATE order_payments SET paid_at = '2026-11-30T14:00:00Z' WHERE id = ?",
+                (int(row["id"]),),
+            )
+
+    analytics = get_dashboard_analytics()
+    daily = analytics["daily_revenue"]
+    table = analytics["daily_revenue_table"]
+    assert [d["date"] for d in daily] == ["2026-11-28", "2026-11-29", "2026-11-30"]
+    assert daily[0]["revenue_euros"] == 282.0
+    assert daily[1]["revenue_euros"] == 0.0
+    assert daily[1]["cumulative_euros"] == 282.0
+    assert daily[2]["revenue_euros"] == 322.0  # 250 € + 72 €
+    assert daily[2]["cumulative_euros"] == 604.0
+
+    # Table lists active days only, newest first
+    assert [t["date"] for t in table] == ["2026-11-30", "2026-11-28"]
+    assert table[0]["revenue_cents"] == 32200
+    assert table[0]["cumulative_cents"] == 60400
+
+    dash = client.get("/admin")
+    assert dash.status_code == 200
+    assert "Évolution du chiffre d&#39;affaires par jour" in dash.text or "Évolution du chiffre d'affaires par jour" in dash.text
+    assert "30/11/2026" in dash.text
+    assert "28/11/2026" in dash.text
+    assert not EMOJI_RE.search(dash.text)

@@ -481,33 +481,41 @@
     Chart.defaults.font.family = '"DM Sans", -apple-system, BlinkMacSystemFont, sans-serif';
     Chart.defaults.color = "#6E6169";
 
-    const ordersCtx = document.getElementById("chart-orders-finance");
-    if (ordersCtx && Array.isArray(analytics.orders_chart) && analytics.orders_chart.length > 0) {
-      new Chart(ordersCtx, {
-        type: "bar",
+    const dailyCtx = document.getElementById("chart-daily-revenue");
+    if (dailyCtx && Array.isArray(analytics.daily_revenue) && analytics.daily_revenue.length > 0) {
+      new Chart(dailyCtx, {
+        type: "line",
         data: {
-          labels: analytics.orders_chart.map((o) => o.label),
+          labels: analytics.daily_revenue.map((d) => d.label),
           datasets: [
             {
-              label: "Vente (€)",
-              data: analytics.orders_chart.map((o) => o.revenue_euros),
-              backgroundColor: "#5B3758",
-              borderRadius: 6,
-              barPercentage: 0.72,
+              label: "CA du jour (€)",
+              data: analytics.daily_revenue.map((d) => d.revenue_euros),
+              borderColor: "#5B3758",
+              backgroundColor: "rgba(91, 55, 88, 0.14)",
+              borderWidth: 2.5,
+              fill: true,
+              tension: 0.35,
+              pointRadius: analytics.daily_revenue.length === 1 ? 5 : 3.5,
+              pointHoverRadius: 6,
+              pointBackgroundColor: "#5B3758",
+              pointBorderColor: "#FFFFFF",
+              pointBorderWidth: 1.5,
             },
             {
-              label: "Bénéfice (€)",
-              data: analytics.orders_chart.map((o) => o.profit_euros),
-              backgroundColor: "#2F6B4F",
-              borderRadius: 6,
-              barPercentage: 0.72,
-            },
-            {
-              label: "Coût achat (€)",
-              data: analytics.orders_chart.map((o) => o.cost_euros),
-              backgroundColor: "#D6C9B8",
-              borderRadius: 6,
-              barPercentage: 0.72,
+              label: "CA cumulé (€)",
+              data: analytics.daily_revenue.map((d) => d.cumulative_euros),
+              borderColor: "#2F6B4F",
+              backgroundColor: "transparent",
+              borderWidth: 2,
+              borderDash: [5, 4],
+              fill: false,
+              tension: 0.35,
+              pointRadius: analytics.daily_revenue.length === 1 ? 5 : 3,
+              pointHoverRadius: 5,
+              pointBackgroundColor: "#2F6B4F",
+              pointBorderColor: "#FFFFFF",
+              pointBorderWidth: 1.5,
             },
           ],
         },
@@ -519,10 +527,18 @@
             legend: { position: "bottom", labels: { boxWidth: 12, usePointStyle: true } },
             tooltip: {
               callbacks: {
+                title: (items) => {
+                  const idx = items[0]?.dataIndex ?? 0;
+                  const row = analytics.daily_revenue[idx];
+                  return row ? row.date_fr : "";
+                },
                 afterTitle: (items) => {
                   const idx = items[0]?.dataIndex ?? 0;
-                  const row = analytics.orders_chart[idx];
-                  return row ? `${row.customer_name} (${row.bottles} fl.)` : "";
+                  const row = analytics.daily_revenue[idx];
+                  if (!row) return "";
+                  return row.payments_count > 0
+                    ? `${row.payments_count} encaissement(s)`
+                    : "Aucun encaissement";
                 },
                 label: (ctx) => `${ctx.dataset.label} : ${ctx.parsed.y} €`,
               },

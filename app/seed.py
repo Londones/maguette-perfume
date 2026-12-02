@@ -103,6 +103,20 @@ INITIAL_PERFUMES = [
         "stock_quantity": 0,
     },
     {
+        "slug": "chanel-coco-edp",
+        "name": "Coco",
+        "brand": "Chanel",
+        "concentration": "Eau de Parfum",
+        "volume_ml": 100,
+        "gender": "femme",
+        "description": "Notes : fleur d'oranger, rose de Bulgarie, coriandre, ambre, patchouli et vanille.",
+        "image_url": "/static/images/perfumes/chanel-coco-edp.jpg",
+        "buying_price_cents": 3600,
+        "selling_price_cents": 7200,
+        "retail_price_cents": 17900,
+        "stock_quantity": 2,
+    },
+    {
         "slug": "chanel-n5-edp",
         "name": "N°5",
         "brand": "Chanel",
@@ -276,6 +290,7 @@ MIGRATION_HISTORICAL_V2 = "001_split_historical_orders_v2"
 MIGRATION_RETAIL_PRICES = "002_add_retail_price_cents"
 MIGRATION_PAYMENTS_V3 = "003_add_payments_and_order_editing"
 MIGRATION_ITEM_PAID_QTY_V4 = "004_add_item_paid_quantity"
+MIGRATION_ADD_CHANEL_COCO_V5 = "005_add_chanel_coco"
 
 # Two historical confirmed orders before the website launched (11 bottles total)
 HISTORICAL_ORDERS = [
@@ -421,4 +436,8 @@ def seed_initial_data() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
             (MIGRATION_ITEM_PAID_QTY_V4, now_str),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+            (MIGRATION_ADD_CHANEL_COCO_V5, now_str),
         )

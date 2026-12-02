@@ -52,6 +52,7 @@
       <option value="stock_asc" {% if sort == 'stock_asc' %}selected{% endif %}>Stock croissant</option>
       <option value="stock_desc" {% if sort == 'stock_desc' %}selected{% endif %}>Stock décroissant</option>
       <option value="price_desc" {% if sort == 'price_desc' %}selected{% endif %}>Prix conseillé décroissant</option>
+      <option value="sold_desc" {% if sort == 'sold_desc' %}selected{% endif %}>Plus vendus</option>
     </select>
     <a href="/admin/parfums" class="btn btn-secondary btn-sm">Réinitialiser</a>
   </div>
@@ -91,6 +92,9 @@
           {% endif %}
           <div class="perfume-meta" style="margin-top:4px;" data-stock-detail>
             Stock réel : {{ p.stock_quantity }}{% if p.reserved_quantity > 0 %} ({{ p.reserved_quantity }} réservé){% endif %}
+          </div>
+          <div class="perfume-meta" style="margin-top:2px;">
+            Vendus : <strong>{{ p.sold_quantity }}</strong>
           </div>
         </div>
       </div>

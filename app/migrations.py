@@ -6,6 +6,7 @@ import logging
 from app.database import iso_utc, utc_now, write_tx
 from app.seed import (
     INITIAL_PERFUMES,
+    MIGRATION_ADD_CHANEL_COCO_V5,
     MIGRATION_HISTORICAL_V2,
     MIGRATION_ITEM_PAID_QTY_V4,
     MIGRATION_PAYMENTS_V3,
@@ -168,3 +169,50 @@ def run_migrations() -> None:
                 (MIGRATION_ITEM_PAID_QTY_V4, now_str),
             )
             logger.info("Migration %s appliquée avec succès.", MIGRATION_ITEM_PAID_QTY_V4)
+
+        applied_v5 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE id = ?",
+            (MIGRATION_ADD_CHANEL_COCO_V5,),
+        ).fetchone()
+        if applied_v5 is None:
+            coco = next(
+                (p for p in INITIAL_PERFUMES if p["slug"] == "chanel-coco-edp"),
+                None,
+            )
+            if coco is not None:
+                exists = conn.execute(
+                    "SELECT 1 FROM perfumes WHERE slug = ?",
+                    (coco["slug"],),
+                ).fetchone()
+                if exists is None:
+                    conn.execute(
+                        """
+                        INSERT INTO perfumes (
+                            slug, name, brand, concentration, volume_ml, gender,
+                            description, image_url, buying_price_cents, selling_price_cents,
+                            retail_price_cents, stock_quantity, reserved_quantity, active,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+                        """,
+                        (
+                            coco["slug"],
+                            coco["name"],
+                            coco["brand"],
+                            coco["concentration"],
+                            coco["volume_ml"],
+                            coco["gender"],
+                            coco["description"],
+                            coco["image_url"],
+                            coco["buying_price_cents"],
+                            coco["selling_price_cents"],
+                            coco["retail_price_cents"],
+                            coco["stock_quantity"],
+                            now_str,
+                            now_str,
+                        ),
+                    )
+            conn.execute(
+                "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)",
+                (MIGRATION_ADD_CHANEL_COCO_V5, now_str),
+            )
+            logger.info("Migration %s appliquée avec succès.", MIGRATION_ADD_CHANEL_COCO_V5)
